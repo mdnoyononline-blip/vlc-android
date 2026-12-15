@@ -1,0 +1,35 @@
+name: Verify Official LibVLCJNI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout MY Player fork
+        uses: actions/checkout@v4
+
+      - name: Fetch exact VideoLAN commit
+        run: |
+          git clone https://code.videolan.org/videolan/libvlcjni.git libvlcjni
+          cd libvlcjni
+          git fetch origin 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+          git checkout --detach 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+
+      - name: Verify source files
+        run: |
+          cd libvlcjni
+          echo "=== COMMIT ==="
+          git rev-parse HEAD
+          echo "=== BUILD FILES ==="
+          ls -l buildsystem/
+          echo "=== REQUIRED SCRIPTS ==="
+          test -f buildsystem/compile-libvlc.sh
+          test -f buildsystem/build-libvlc.sh
+          echo "Both required scripts found."
+          
