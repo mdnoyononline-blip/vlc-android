@@ -26,8 +26,16 @@ jobs:
           cd libvlcjni
           echo "=== COMMIT ==="
           git rev-parse HEAD
-          echo "=== BUILD FILES ==="
-          ls -l buildsystem/
-          echo "=== REQUIRED SCRIPTS ==="
-          test -f buildsystem/compile-libvlc.sh
+          echo "=== ROOT FILES ==="
+          ls -la
+          echo "=== BUILD SCRIPT CHECK ==="
+          test -f compile-libvlc.sh
+          echo "compile-libvlc.sh FOUND"
+
+      - name: Inspect LibVLC build script
+        run: |
+          cd libvlcjni
+          echo "=== SCRIPT START: LINES 1-260 ==="
+          sed -n '1,260p' compile-libvlc.sh
+          echo "=== SCRIPT END ==="
           
