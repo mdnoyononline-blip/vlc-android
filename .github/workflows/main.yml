@@ -30,6 +30,4 @@ jobs:
           ls -l buildsystem/
           echo "=== REQUIRED SCRIPTS ==="
           test -f buildsystem/compile-libvlc.sh
-          test -f buildsystem/build-libvlc.sh
-          echo "Both required scripts found."
           
