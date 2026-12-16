@@ -87,7 +87,7 @@ jobs:
           find vlc/modules/access/screen -maxdepth 2 -type f -print 2>/dev/null || true
 
           echo "=== RECORDING MODULE FILES ==="
-          find vlc/modules -iname '*record*' -o -iname '*screen*' 2>/dev/null || true
+          find vlc/modules \( -iname '*record*' -o -iname '*screen*' \) -print 2>/dev/null || true
 
       - name: Audit Requested Network Protocols
         run: |
@@ -152,6 +152,63 @@ jobs:
           grep -RniE 'rtmp|rtmps|ftp|ftps|https|protocol_whitelist' \
             vlc/modules/codec/avcodec vlc/modules/demux/avformat \
             vlc/configure.ac 2>/dev/null | head -200 || true
+
+      - name: Audit DVD Blu-ray and Audio CD Features
+        run: |
+          echo "=========================================="
+          echo " DVD / BLU-RAY / AUDIO CD FEATURE AUDIT"
+          echo "=========================================="
+
+          echo ""
+          echo "=== 1. DISC RELATED SOURCE FILES ==="
+          find vlc/modules/access vlc/modules/demux vlc/modules/control \
+            -type f 2>/dev/null \
+            | grep -Ei 'cdda|dvd|bluray|blu.?ray|disc|vcd' \
+            | sort || true
+
+          echo ""
+          echo "=== 2. DISC RELATED MODULE BUILD RULES ==="
+          grep -nEi 'cdda|dvdread|dvdnav|dvdcss|libbluray|bluray|blu-ray|vcd' \
+            vlc/modules/access/Makefile.am \
+            vlc/modules/demux/Makefile.am \
+            vlc/modules/control/Makefile.am \
+            2>/dev/null || true
+
+          echo ""
+          echo "=== 3. VLC CONFIGURE OPTIONS ==="
+          grep -niE 'cdda|dvd|bluray|blu.?ray|dvdread|dvdnav|dvdcss|vcd' \
+            vlc/configure.ac 2>/dev/null || true
+
+          echo ""
+          echo "=== 4. ANDROID BUILD CONFIGURATION ==="
+          grep -niE 'cdda|dvd|bluray|blu.?ray|dvdread|dvdnav|dvdcss|vcd' \
+            libvlcjni/buildsystem/compile-libvlc.sh \
+            libvlcjni/buildsystem/compile.sh \
+            2>/dev/null || true
+
+          echo ""
+          echo "=== 5. DISC RELATED CONTRIB DEPENDENCIES ==="
+          grep -RniE 'libbluray|libdvdread|libdvdnav|libdvdcss|cdda' \
+            vlc/contrib libvlcjni/buildsystem \
+            2>/dev/null | head -250 || true
+
+          echo ""
+          echo "=== 6. DISC MENU AND NAVIGATION REFERENCES ==="
+          grep -RniE 'DVD menu|DVD navigation|dvdnav|bluray menu|BD-J|Blu-ray navigation' \
+            vlc/modules vlc/src \
+            2>/dev/null | head -250 || true
+
+          echo ""
+          echo "=== 7. AUDIO CDDA REFERENCES ==="
+          grep -RniE 'cdda|audio.?cd|compact.?disc|CDDA' \
+            vlc/modules vlc/configure.ac vlc/contrib \
+            2>/dev/null | head -250 || true
+
+          echo ""
+          echo "=========================================="
+          echo " DISC FEATURE AUDIT COMPLETED"
+          echo " NO SOURCE FILES MODIFIED"
+          echo "=========================================="
 
       - name: Verify source and patch status
         run: |
