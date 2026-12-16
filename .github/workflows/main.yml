@@ -103,6 +103,56 @@ jobs:
             -maxdepth 3 -type f \( -name 'Makefile.am' -o -name '*.c' -o -name '*.cpp' \) \
             | sort | head -300
 
+      - name: Audit Network Build Configuration
+        run: |
+          echo "=== ACCESS MODULE MAKEFILE RULES ==="
+          grep -nEi 'ftp|sftp|smb|nfs|http|mms|rtsp|rtp|srt|udp|live555|access_' \
+            vlc/modules/access/Makefile.am || true
+
+          echo "=== DEMUX MODULE MAKEFILE RULES ==="
+          grep -nEi 'hls|dash|adaptive|avformat|mkv|mp4|demux_' \
+            vlc/modules/demux/Makefile.am || true
+
+          echo "=== STREAM OUTPUT MODULE RULES ==="
+          grep -nEi 'stream_out|access_output|rtp|http|udp|srt|rtsp|file' \
+            vlc/modules/stream_out/Makefile.am \
+            vlc/modules/access_output/Makefile.am 2>/dev/null || true
+
+          echo "=== PROTOCOL CONFIGURE OPTIONS ==="
+          grep -nEi 'live555|srt|smb2|libdsm|nfs|upnp|microdns|libarchive|avformat|adaptive|matroska|rtmp|ftp|sftp|mms' \
+            vlc/configure.ac || true
+
+      - name: Audit Android LibVLC Build Flags
+        run: |
+          echo "=== ANDROID BUILD SCRIPT NETWORK FLAGS ==="
+          grep -nEi 'disable.*(live555|srt|smb|nfs|upnp|avformat|adaptive|matroska)|enable.*(live555|srt|smb|nfs|upnp|avformat|adaptive|matroska)' \
+            libvlcjni/buildsystem/compile-libvlc.sh || true
+
+          echo "=== ANDROID MODULE BLACKLIST ==="
+          grep -nA80 -B10 'VLC_MODULE_BLACKLIST' \
+            libvlcjni/buildsystem/compile-libvlc.sh || true
+
+          echo "=== CONTRIB CONFIGURATION ==="
+          grep -nEi 'enable-(smb2|nfs|upnp|libdsm|srt|vpx)|disable-(smb2|nfs|upnp|libdsm|srt|vpx)' \
+            libvlcjni/buildsystem/compile-libvlc.sh || true
+
+      - name: Audit RTMP and FTPS Support
+        run: |
+          echo "=== RTMP IMPLEMENTATION REFERENCES ==="
+          grep -RniE 'rtmp|librtmp|rtmpe|rtmps' \
+            vlc/modules vlc/configure.ac libvlcjni/buildsystem/compile-libvlc.sh \
+            2>/dev/null | head -200 || true
+
+          echo "=== FTP TLS IMPLEMENTATION REFERENCES ==="
+          grep -RniE 'ftps|ftp.*tls|tls.*ftp|AUTH TLS|PROT P' \
+            vlc/modules vlc/configure.ac libvlcjni/buildsystem/compile-libvlc.sh \
+            2>/dev/null | head -200 || true
+
+          echo "=== FFmpeg NETWORK REFERENCES ==="
+          grep -RniE 'rtmp|rtmps|ftp|ftps|https|protocol_whitelist' \
+            vlc/modules/codec/avcodec vlc/modules/demux/avformat \
+            vlc/configure.ac 2>/dev/null | head -200 || true
+
       - name: Verify source and patch status
         run: |
           echo "=== VLC ENGINE STATUS ==="
@@ -110,3 +160,4 @@ jobs:
 
           echo "=== PATCHED COMMITS ==="
           git -C vlc log --format="%h %s" 84177b2273abc5c4300234e6e18b55a4d2dd5a03..HEAD
+          
