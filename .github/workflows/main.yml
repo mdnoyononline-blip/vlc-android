@@ -35,7 +35,7 @@ jobs:
       - name: Inspect LibVLC build script
         run: |
           cd libvlcjni
-          echo "=== SCRIPT LINES 781-1040p ==="
-          sed -n '781,1040p' buildsystem/compile-libvlc.sh
+          echo "=== SCRIPT LINES 700-900p ==="
+          sed -n '700,900p' buildsystem/compile-libvlc.sh
           echo "=== SCRIPT END ==="
           
