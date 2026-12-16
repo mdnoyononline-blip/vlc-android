@@ -279,7 +279,87 @@ jobs:
           echo "========================================"
           echo "DISC DEPENDENCY AUDIT COMPLETE"
           echo "NO SOURCE FILES MODIFIED"
-          echo "========================================"
+          echo "=========================================="
+
+      - name: Build Inclusion Verification Audit
+        shell: bash
+        run: |
+          set +e
+
+          echo "=========================================="
+          echo " BUILD INCLUSION VERIFICATION AUDIT"
+          echo "=========================================="
+
+          echo ""
+          echo "=== 1. ANDROID BUILD ENTRY AND CONFIGURATION ==="
+
+          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
+            -exec grep -n -B 12 -A 12 -E \
+            'VLC_CONFIGURE_ARGS|enable-dvdread|disable-dvdread|enable-bluray|disable-bluray|disable-vcd|enable-vcd|GPL v3|LGPL' {} \; \
+            2>/dev/null | head -n 220 || true
+
+          echo ""
+          echo "=== 2. ANDROID MODULE BLACKLIST / EXCLUSION RULES ==="
+
+          grep -RniE \
+            'dvdnav|dvdread|bluray|cdda|libdvd|libbluray' \
+            libvlcjni/buildsystem \
+            --include='*.sh' --include='*.mk' --include='*.gradle' \
+            2>/dev/null | head -n 180 || true
+
+          echo ""
+          echo "=== 3. VLC ACCESS MODULE BUILD RULES ==="
+
+          grep -n -B 5 -A 10 -E \
+            'dvdnav|dvdread|bluray|cdda|libbluray|libdvd' \
+            vlc/modules/access/Makefile.am \
+            vlc/modules/Makefile.am \
+            2>/dev/null | head -n 220 || true
+
+          echo ""
+          echo "=== 4. VLC CONFIGURE FEATURE CHECKS ==="
+
+          grep -n -B 8 -A 12 -Ei \
+            'dvdnav|dvdread|bluray|cdda|libbluray|libdvd|disable-vcd' \
+            vlc/configure.ac \
+            2>/dev/null | head -n 240 || true
+
+          echo ""
+          echo "=== 5. DISC DEPENDENCY BUILD RULES ==="
+
+          find vlc/contrib/src -type f -name 'rules.mak' \
+            -exec grep -Hn -B 3 -A 8 -E \
+            'PKGS.*(bluray|dvdnav|dvdread|dvdcss)|DEPS_(bluray|dvdnav|dvdread)|libbluray|libdvdnav|libdvdread|libdvdcss' {} \; \
+            2>/dev/null | head -n 220 || true
+
+          echo ""
+          echo "=== 6. SHARED DEPENDENCY CONSUMERS ==="
+
+          for dep in libxml2 freetype2 fontconfig; do
+            echo ""
+            echo "--- $dep ---"
+            grep -Rni "$dep" vlc/contrib/src vlc/modules \
+              --include='rules.mak' --include='Makefile.am' \
+              --include='*.c' --include='*.h' --include='*.cpp' \
+              2>/dev/null | head -n 70 || true
+          done
+
+          echo ""
+          echo "=== 7. GENERATED BUILD EVIDENCE, IF AVAILABLE ==="
+
+          find vlc libvlcjni -type f \
+            \( -name 'config.log' -o -name 'config.status' \
+            -o -name 'libvlcjni.so' -o -name 'libbluray.so' \
+            -o -name 'libdvdread.so' -o -name 'libdvdnav.so' \
+            -o -name 'libcdda_plugin.so' -o -name 'libbluray_plugin.so' \
+            -o -name 'libdvdnav_plugin.so' -o -name 'libdvdread_plugin.so' \) \
+            -print 2>/dev/null | head -n 160 || true
+
+          echo ""
+          echo "=========================================="
+          echo " BUILD INCLUSION AUDIT COMPLETE"
+          echo " NO SOURCE FILES MODIFIED"
+          echo "=========================================="
 
       - name: Verify source and patch status
         run: |
