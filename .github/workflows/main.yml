@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+env:
+  LIBVLCJNI_COMMIT: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+  VLC_ENGINE_COMMIT: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
 jobs:
   audit:
     runs-on: ubuntu-latest
@@ -17,146 +21,238 @@ jobs:
       - name: Fetch exact official LibVLCJNI
         run: |
           git clone --no-checkout https://code.videolan.org/videolan/libvlcjni.git libvlcjni
-          git -C libvlcjni fetch --depth=1 origin 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
-          git -C libvlcjni checkout --detach FETCH_HEAD
+          git -C libvlcjni fetch --depth 1 origin "$LIBVLCJNI_COMMIT"
+          git -C libvlcjni checkout --detach "$LIBVLCJNI_COMMIT"
 
+      - name: Fetch exact official VLC engine
+        run: |
+          git clone --no-checkout https://code.videolan.org/videolan/vlc.git vlc
+          git -C vlc fetch --depth 1 origin "$VLC_ENGINE_COMMIT"
+          git -C vlc checkout --detach "$VLC_ENGINE_COMMIT"
+
+      - name: Verify official source commits and patches
+        shell: bash
+        run: |
+          set +e
+
+          echo "========================================"
+          echo "OFFICIAL SOURCE COMMIT VERIFICATION"
+          echo "========================================"
+
+          echo ""
           echo "=== LIBVLCJNI COMMIT ==="
           git -C libvlcjni rev-parse HEAD
 
-      - name: Fetch exact official VLC Engine
-        run: |
-          git init vlc
-          git -C vlc remote add origin https://code.videolan.org/videolan/vlc.git
-          git -C vlc fetch --depth=1 origin 84177b2273abc5c4300234e6e18b55a4d2dd5a03
-          git -C vlc checkout --detach FETCH_HEAD
+          echo ""
+          echo "=== EXPECTED LIBVLCJNI COMMIT ==="
+          echo "$LIBVLCJNI_COMMIT"
 
-          echo "=== VLC ENGINE BASE COMMIT ==="
+          echo ""
+          echo "=== VLC ENGINE COMMIT ==="
           git -C vlc rev-parse HEAD
 
-      - name: Apply official Android patches
+          echo ""
+          echo "=== EXPECTED VLC ENGINE COMMIT ==="
+          echo "$VLC_ENGINE_COMMIT"
+
+          echo ""
+          echo "=== PATCH FILE LIST ==="
+          find libvlcjni/libvlc/patches -type f -name "*.patch" -print 2>/dev/null | sort
+
+          echo ""
+          echo "=== PATCH CONTENT SUMMARY ==="
+          find libvlcjni/libvlc/patches -type f -name "*.patch" \
+            -exec sh -c '
+              for file do
+                echo "===== $file ====="
+                grep -n -E "^Subject:|^From:|^Date:" "$file" | head -n 10
+              done
+            ' sh {} + 2>/dev/null || true
+
+          echo ""
+          echo "=== GET-VLC SCRIPT ==="
+          find libvlcjni -type f -name "get-vlc.sh" -print
+
+          echo ""
+          echo "=== PATCH STATUS ==="
+          git -C libvlcjni status --short
+          git -C vlc status --short
+
+      - name: Audit requested video and audio codecs
+        shell: bash
         run: |
-          set -e
+          set +e
 
-          git -C vlc config user.name "MY Player Audit"
-          git -C vlc config user.email "audit@example.com"
+          echo "========================================"
+          echo "VIDEO AND AUDIO CODEC AUDIT"
+          echo "========================================"
 
-          echo "=== PATCH FILE COUNT ==="
-          find libvlcjni/libvlc/patches -maxdepth 1 -type f -name "*.patch" | wc -l
+          echo ""
+          echo "=== REQUESTED VIDEO CODECS ==="
+          grep -RniE 'H\.264|H\.265|HEVC|AV1|VP9|avcodec.*h264|avcodec.*hevc|dav1d|vpx' \
+            vlc/modules vlc/contrib/src libvlcjni/buildsystem \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='*.mak' --include='*.sh' \
+            2>/dev/null | head -n 220 || true
 
-          echo "=== APPLYING PATCHES ==="
-          for patch in libvlcjni/libvlc/patches/*.patch; do
-            echo "APPLYING: $(basename "$patch")"
-            git -C vlc am --message-id "$GITHUB_WORKSPACE/$patch"
-          done
+          echo ""
+          echo "=== VIDEO CODEC REMOVAL CANDIDATES ==="
+          grep -RniE 'mpeg2|mpegvideo|mpeg4|wmv|vc1|vp8|x265|libmpeg2' \
+            libvlcjni/buildsystem vlc/contrib/src vlc/modules \
+            --include='*.sh' --include='*.mak' --include='*.c' \
+            --include='*.h' --include='Makefile.am' \
+            2>/dev/null | head -n 220 || true
 
-          echo "=== FINAL VLC ENGINE COMMIT ==="
-          git -C vlc log -1 --format="%H%n%s"
+          echo ""
+          echo "=== REQUESTED AUDIO CODECS ==="
+          grep -RniE 'ac3|eac3|e-ac-3|dts|truehd|aac|mp3|mlp' \
+            vlc/modules vlc/contrib/src libvlcjni/buildsystem \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='*.mak' --include='*.sh' \
+            2>/dev/null | head -n 220 || true
 
-          echo "=== PATCH HISTORY ==="
-          git -C vlc log -21 --oneline
+          echo ""
+          echo "=== AUDIO CODEC REMOVAL CANDIDATES ==="
+          grep -RniE 'real.?audio|wma|mp2|amr|atrac|musepack|monkey.?audio|ape' \
+            vlc/modules vlc/contrib/src libvlcjni/buildsystem \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='*.mak' --include='*.sh' \
+            2>/dev/null | head -n 220 || true
 
-          echo "=== PATCH COUNT APPLIED ==="
-          git -C vlc rev-list --count 84177b2273abc5c4300234e6e18b55a4d2dd5a03..HEAD
+          echo ""
+          echo "=== X265 CONFIGURATION ==="
+          grep -RniE 'enable-x265|disable-x265|x265' \
+            libvlcjni/buildsystem vlc/contrib/src \
+            --include='*.sh' --include='*.mak' \
+            2>/dev/null | head -n 100 || true
 
-      - name: Inspect VLC feature module directories
+      - name: Audit requested containers
+        shell: bash
         run: |
-          echo "=== NETWORK MODULE DIRECTORIES ==="
-          find vlc/modules -type d | grep -Ei '/(ftp|sftp|smb|nfs|upnp|http|https|access|stream_out)' | sort || true
+          set +e
 
-          echo "=== VIDEO AND CONTAINER MODULE DIRECTORIES ==="
-          find vlc/modules -type d | grep -Ei '/(avcodec|avformat|matroska|mp4|webm|mkv|hevc|h264|av1|vp9)' | sort || true
+          echo "========================================"
+          echo "CONTAINER FORMAT AUDIT"
+          echo "========================================"
 
-          echo "=== AUDIO MODULE DIRECTORIES ==="
-          find vlc/modules -type d | grep -Ei '/(audio|codec|demux)' | sort || true
+          echo ""
+          echo "=== REQUIRED CONTAINERS ==="
+          grep -RniE 'matroska|webm|mp4|mov' \
+            vlc/modules/demux vlc/modules/mux \
+            vlc/configure.ac \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='Makefile.am' \
+            2>/dev/null | head -n 180 || true
 
-          echo "=== DISC AND IMMERSIVE MODULE DIRECTORIES ==="
-          find vlc/modules -type d | grep -Ei '/(bluray|dvd|cdda|vcd|360|ambisonic|spatial)' | sort || true
+          echo ""
+          echo "=== CONTAINER REMOVAL CANDIDATES ==="
+          grep -RniE 'mxf|m2ts|mts|vob|avi|wmv|flv|3gp|mpeg.?ts' \
+            vlc/modules/demux vlc/modules/mux vlc/configure.ac \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='Makefile.am' \
+            2>/dev/null | head -n 220 || true
 
-      - name: Audit Screen Capture Recording and Streaming
+      - name: Audit screen capture recording and streaming
+        shell: bash
         run: |
-          echo "=== SCREEN CAPTURE REFERENCES ==="
-          grep -RniE 'screen[_-]?capture|screen://|screen access|screen input' vlc/modules vlc/configure.ac 2>/dev/null | head -250 || true
+          set +e
 
-          echo "=== RECORDING REFERENCES ==="
-          grep -RniE 'recording|record module|stream_filter_record|access_output.*file' vlc/modules vlc/configure.ac 2>/dev/null | head -250 || true
+          echo "========================================"
+          echo "SCREEN FEATURE AUDIT"
+          echo "========================================"
 
-          echo "=== SCREEN STREAMING REFERENCES ==="
-          grep -RniE 'screen.*stream|screen.*capture|screen.*record' vlc/modules vlc/configure.ac 2>/dev/null | head -250 || true
+          echo ""
+          echo "=== SCREEN ACCESS SOURCE ==="
+          find vlc/modules -type f \
+            | grep -Ei 'screen|record|capture' \
+            | sort | head -n 200 || true
 
-          echo "=== SCREEN MODULE FILES ==="
-          find vlc/modules/access/screen -maxdepth 2 -type f -print 2>/dev/null || true
+          echo ""
+          echo "=== SCREEN INPUT REFERENCES ==="
+          grep -RniE 'screen capture|screen recording|screen input|screen access|screen://|access_screen' \
+            vlc/modules vlc/configure.ac \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='Makefile.am' \
+            2>/dev/null | head -n 220 || true
 
-          echo "=== RECORDING MODULE FILES ==="
-          find vlc/modules \( -iname '*record*' -o -iname '*screen*' \) -print 2>/dev/null || true
+          echo ""
+          echo "=== STREAM OUTPUT AND RECORD MODULES - PRESERVE ==="
+          grep -RniE 'stream_out|stream_filter|record' \
+            vlc/modules vlc/configure.ac \
+            --include='Makefile.am' --include='*.c' \
+            --include='*.cpp' --include='*.h' \
+            2>/dev/null | head -n 180 || true
 
-      - name: Audit Requested Network Protocols
+      - name: Audit requested network protocols
+        shell: bash
         run: |
-          echo "=== NETWORK PROTOCOL SOURCE REFERENCES ==="
-          grep -RniE 'rtmp|srt|ftps|sftp|ftp|nfs|smb2|mms|rtsp|rtp|udp|https|http|dash|hls' \
-            vlc/modules/access \
-            vlc/modules/demux \
-            vlc/modules/stream_out \
-            vlc/configure.ac 2>/dev/null | head -500 || true
+          set +e
 
-          echo "=== NETWORK MODULE BUILD FILES ==="
-          find vlc/modules/access vlc/modules/demux vlc/modules/stream_out \
-            -maxdepth 3 -type f \( -name 'Makefile.am' -o -name '*.c' -o -name '*.cpp' \) \
-            | sort | head -300
+          echo "========================================"
+          echo "NETWORK PROTOCOL AUDIT"
+          echo "========================================"
 
-      - name: Audit Network Build Configuration
+          echo ""
+          echo "=== NETWORK SOURCE MODULES ==="
+          find vlc/modules -type f \
+            | grep -Ei 'http|ftp|sftp|smb|nfs|rtsp|rtmp|srt|mms|udp|rtp|upnp|microdns|adaptive|dash|hls' \
+            | sort | head -n 350 || true
+
+          echo ""
+          echo "=== NETWORK PROTOCOL REFERENCES ==="
+          grep -RniE 'RTSP|RTMP|SRT|MMS|HTTP|HTTPS|FTP|FTPS|SFTP|SMB2?|NFS|HLS|DASH|UPnP|DLNA|RTP|UDP' \
+            vlc/modules vlc/contrib/src \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='Makefile.am' --include='*.mak' \
+            2>/dev/null | head -n 350 || true
+
+          echo ""
+          echo "=== NETWORK DISCOVERY REFERENCES ==="
+          grep -RniE 'upnp|libdsm|smb2|nfs|microdns|live555' \
+            libvlcjni/buildsystem vlc/contrib/src \
+            --include='*.sh' --include='*.mak' \
+            2>/dev/null | head -n 220 || true
+
+      - name: Audit Android network build configuration
+        shell: bash
         run: |
-          echo "=== ACCESS MODULE MAKEFILE RULES ==="
-          grep -nEi 'ftp|sftp|smb|nfs|http|mms|rtsp|rtp|srt|udp|live555|access_' \
-            vlc/modules/access/Makefile.am || true
+          set +e
 
-          echo "=== DEMUX MODULE MAKEFILE RULES ==="
-          grep -nEi 'hls|dash|adaptive|avformat|mkv|mp4|demux_' \
-            vlc/modules/demux/Makefile.am || true
+          echo "========================================"
+          echo "ANDROID NETWORK BUILD CONFIGURATION"
+          echo "========================================"
 
-          echo "=== STREAM OUTPUT MODULE RULES ==="
-          grep -nEi 'stream_out|access_output|rtp|http|udp|srt|rtsp|file' \
-            vlc/modules/stream_out/Makefile.am \
-            vlc/modules/access_output/Makefile.am 2>/dev/null || true
+          echo ""
+          echo "=== ANDROID COMPILE SCRIPT NETWORK FLAGS ==="
+          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
+            -exec grep -n -B 8 -A 8 -E \
+            'enable-upnp|enable-libdsm|enable-smb2|enable-nfs|enable-microdns|disable-srt|live555|enable-sout|enable-avformat|enable-matroska' {} \; \
+            2>/dev/null | head -n 260 || true
 
-          echo "=== PROTOCOL CONFIGURE OPTIONS ==="
-          grep -nEi 'live555|srt|smb2|libdsm|nfs|upnp|microdns|libarchive|avformat|adaptive|matroska|rtmp|ftp|sftp|mms' \
-            vlc/configure.ac || true
+          echo ""
+          echo "=== NETWORK CONFIGURATION IN VLC ==="
+          grep -n -B 5 -A 5 -E \
+            'enable-sout|disable-sout|enable-smb2|enable-live555|enable-upnp|enable-nfs|enable-srt|disable-srt' \
+            vlc/configure.ac 2>/dev/null | head -n 220 || true
 
-      - name: Audit Android LibVLC Build Flags
+          echo ""
+          echo "=== FTP TLS AND SFTP REFERENCES ==="
+          grep -RniE 'AUTH TLS|PROT P|libssh2|sftp' \
+            vlc/modules/access vlc/contrib/src \
+            --include='*.c' --include='*.h' --include='rules.mak' \
+            2>/dev/null | head -n 180 || true
+
+          echo ""
+          echo "NETWORK CONFIGURATION AUDIT ONLY"
+          echo "NO NETWORK FLAGS WILL BE CHANGED"
+
+      - name: Audit DVD Blu-ray and Audio CD features
+        shell: bash
         run: |
-          echo "=== ANDROID BUILD SCRIPT NETWORK FLAGS ==="
-          grep -nEi 'disable.*(live555|srt|smb|nfs|upnp|avformat|adaptive|matroska)|enable.*(live555|srt|smb|nfs|upnp|avformat|adaptive|matroska)' \
-            libvlcjni/buildsystem/compile-libvlc.sh || true
+          set +e
 
-          echo "=== ANDROID MODULE BLACKLIST ==="
-          grep -nA80 -B10 'VLC_MODULE_BLACKLIST' \
-            libvlcjni/buildsystem/compile-libvlc.sh || true
-
-          echo "=== CONTRIB CONFIGURATION ==="
-          grep -nEi 'enable-(smb2|nfs|upnp|libdsm|srt|vpx)|disable-(smb2|nfs|upnp|libdsm|srt|vpx)' \
-            libvlcjni/buildsystem/compile-libvlc.sh || true
-
-      - name: Audit RTMP and FTPS Support
-        run: |
-          echo "=== RTMP IMPLEMENTATION REFERENCES ==="
-          grep -RniE 'rtmp|librtmp|rtmpe|rtmps' \
-            vlc/modules vlc/configure.ac libvlcjni/buildsystem/compile-libvlc.sh \
-            2>/dev/null | head -200 || true
-
-          echo "=== FTP TLS IMPLEMENTATION REFERENCES ==="
-          grep -RniE 'ftps|ftp.*tls|tls.*ftp|AUTH TLS|PROT P' \
-            vlc/modules vlc/configure.ac libvlcjni/buildsystem/compile-libvlc.sh \
-            2>/dev/null | head -200 || true
-
-          echo "=== FFmpeg NETWORK REFERENCES ==="
-          grep -RniE 'rtmp|rtmps|ftp|ftps|https|protocol_whitelist' \
-            vlc/modules/codec/avcodec vlc/modules/demux/avformat \
-            vlc/configure.ac 2>/dev/null | head -200 || true
-
-      - name: Audit DVD Blu-ray and Audio CD Features
-        run: |
           echo "=========================================="
-          echo " DVD / BLU-RAY / AUDIO CD FEATURE AUDIT"
+          echo "DVD / BLU-RAY / AUDIO CD FEATURE AUDIT"
           echo "=========================================="
 
           echo ""
@@ -175,178 +271,152 @@ jobs:
             2>/dev/null || true
 
           echo ""
-          echo "=== 3. VLC CONFIGURE OPTIONS ==="
-          grep -niE 'cdda|dvd|bluray|blu.?ray|dvdread|dvdnav|dvdcss|vcd' \
-            vlc/configure.ac 2>/dev/null || true
-
-          echo ""
-          echo "=== 4. ANDROID BUILD CONFIGURATION ==="
-          grep -niE 'cdda|dvd|bluray|blu.?ray|dvdread|dvdnav|dvdcss|vcd' \
-            libvlcjni/buildsystem/compile-libvlc.sh \
-            libvlcjni/buildsystem/compile.sh \
-            2>/dev/null || true
-
-          echo ""
-          echo "=== 5. DISC RELATED CONTRIB DEPENDENCIES ==="
-          grep -RniE 'libbluray|libdvdread|libdvdnav|libdvdcss|cdda' \
-            vlc/contrib libvlcjni/buildsystem \
-            2>/dev/null | head -250 || true
-
-          echo ""
-          echo "=== 6. DISC MENU AND NAVIGATION REFERENCES ==="
-          grep -RniE 'DVD menu|DVD navigation|dvdnav|bluray menu|BD-J|Blu-ray navigation' \
-            vlc/modules vlc/src \
-            2>/dev/null | head -250 || true
-
-          echo ""
-          echo "=== 7. AUDIO CDDA REFERENCES ==="
-          grep -RniE 'cdda|audio.?cd|compact.?disc|CDDA' \
-            vlc/modules vlc/configure.ac vlc/contrib \
-            2>/dev/null | head -250 || true
-
-          echo ""
-          echo "=========================================="
-          echo " DISC FEATURE AUDIT COMPLETED"
-          echo " NO SOURCE FILES MODIFIED"
-          echo "=========================================="
-
-      - name: Audit Disc Playback Dependencies
-        shell: bash
-        run: |
-          set +e
-
-          echo "========================================"
-          echo "1. DISC MODULE SOURCE FILES"
-          echo "========================================"
-
-          find vlc/modules -type f \
-            \( -iname '*dvd*' -o -iname '*bluray*' -o -iname '*cdda*' -o -iname '*disc*' \) \
-            -print
-
-          echo ""
-          echo "========================================"
-          echo "2. DISC DEPENDENCY REFERENCES"
-          echo "========================================"
-
-          grep -RInE \
-            'libdvdread|dvdread|libdvdnav|dvdnav|libbluray|bluray|libudfread|udfread|libcdio|cdio|CDDA|cdda' \
-            vlc/modules vlc/src vlc/include vlc/contrib/src \
-            --include='*.c' --include='*.h' --include='*.cpp' \
-            --include='*.mak' --include='*.am' --include='*.ac' \
-            2>/dev/null | head -n 300
-
-          echo ""
-          echo "========================================"
-          echo "3. REFERENCES OUTSIDE DISC ACCESS FILES"
-          echo "========================================"
-
-          grep -RInE \
-            'libdvdread|dvdread|libdvdnav|dvdnav|libbluray|bluray|libudfread|udfread|libcdio|cdio|CDDA|cdda' \
-            vlc/modules vlc/src vlc/include \
-            --include='*.c' --include='*.h' --include='*.cpp' \
-            2>/dev/null \
-            | grep -vE '/(dvdnav|dvdread|bluray|cdda)\.c:' \
-            | head -n 200
-
-          echo ""
-          echo "========================================"
-          echo "4. DISC RELATED CONTRIB BUILD RULES"
-          echo "========================================"
-
-          find vlc/contrib/src -type f -name 'rules.mak' \
-            -exec grep -HnE \
-            'dvdread|dvdnav|bluray|udfread|cdio' {} \; \
-            2>/dev/null
-
-          echo ""
-          echo "========================================"
-          echo "5. ANDROID BUILD SCRIPT DISC FLAGS"
-          echo "========================================"
-
-          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
-            -exec grep -n -B 8 -A 8 -E \
-            'enable-dvdread|disable-dvdread|enable-bluray|disable-bluray|disable-vcd|enable-vcd' {} \;
-
-          echo ""
-          echo "========================================"
-          echo "6. DISC DEPENDENCY SUMMARY"
-          echo "========================================"
-
-          echo "Checking references to DVD, Blu-ray and Audio CD dependencies."
-          echo "Source presence does not prove that a dependency is compiled into Android."
-
-          echo ""
-          echo "========================================"
-          echo "DISC DEPENDENCY AUDIT COMPLETE"
-          echo "NO SOURCE FILES MODIFIED"
-          echo "=========================================="
-
-      - name: Build Inclusion Verification Audit
-        shell: bash
-        run: |
-          set +e
-
-          echo "=========================================="
-          echo " BUILD INCLUSION VERIFICATION AUDIT"
-          echo "=========================================="
-
-          echo ""
-          echo "=== 1. ANDROID BUILD ENTRY AND CONFIGURATION ==="
-
-          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
-            -exec grep -n -B 12 -A 12 -E \
-            'VLC_CONFIGURE_ARGS|enable-dvdread|disable-dvdread|enable-bluray|disable-bluray|disable-vcd|enable-vcd|GPL v3|LGPL' {} \; \
-            2>/dev/null | head -n 220 || true
-
-          echo ""
-          echo "=== 2. ANDROID MODULE BLACKLIST / EXCLUSION RULES ==="
-
-          grep -RniE \
-            'dvdnav|dvdread|bluray|cdda|libdvd|libbluray' \
-            libvlcjni/buildsystem \
-            --include='*.sh' --include='*.mk' --include='*.gradle' \
-            2>/dev/null | head -n 180 || true
-
-          echo ""
-          echo "=== 3. VLC ACCESS MODULE BUILD RULES ==="
-
-          grep -n -B 5 -A 10 -E \
-            'dvdnav|dvdread|bluray|cdda|libbluray|libdvd' \
-            vlc/modules/access/Makefile.am \
-            vlc/modules/Makefile.am \
-            2>/dev/null | head -n 220 || true
-
-          echo ""
-          echo "=== 4. VLC CONFIGURE FEATURE CHECKS ==="
-
-          grep -n -B 8 -A 12 -Ei \
-            'dvdnav|dvdread|bluray|cdda|libbluray|libdvd|disable-vcd' \
-            vlc/configure.ac \
+          echo "=== 3. DISC DEPENDENCY REFERENCES ==="
+          grep -RniE 'libdvdnav|libdvdread|dvdcss|libbluray|bluray' \
+            vlc/contrib/src vlc/configure.ac \
+            --include='rules.mak' --include='*.mak' \
+            --include='configure.ac' \
             2>/dev/null | head -n 240 || true
 
           echo ""
-          echo "=== 5. DISC DEPENDENCY BUILD RULES ==="
-
-          find vlc/contrib/src -type f -name 'rules.mak' \
-            -exec grep -Hn -B 3 -A 8 -E \
-            'PKGS.*(bluray|dvdnav|dvdread|dvdcss)|DEPS_(bluray|dvdnav|dvdread)|libbluray|libdvdnav|libdvdread|libdvdcss' {} \; \
+          echo "=== 4. DISC MENU AND NAVIGATION REFERENCES ==="
+          grep -RniE 'DVD menu|DVD navigation|dvdnav|bluray menu|BD-J|Blu-ray navigation' \
+            vlc/modules vlc/src \
+            --include='*.c' --include='*.cpp' --include='*.h' \
             2>/dev/null | head -n 220 || true
 
           echo ""
-          echo "=== 6. SHARED DEPENDENCY CONSUMERS ==="
+          echo "=== 5. AUDIO CDDA REFERENCES ==="
+          grep -RniE 'cdda|audio.?cd|compact.?disc|CDDA' \
+            vlc/modules vlc/configure.ac vlc/contrib \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='Makefile.am' --include='rules.mak' \
+            2>/dev/null | head -n 220 || true
 
+          echo ""
+          echo "=== 6. ANDROID BUILD SCRIPT DISC FLAGS ==="
+          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
+            -exec grep -n -B 12 -A 12 -E \
+            'enable-dvdread|disable-dvdread|enable-bluray|disable-bluray|disable-vcd|enable-vcd|AVLC_CONTRIB_LICENSE' {} \; \
+            2>/dev/null | head -n 220 || true
+
+      - name: Audit disc dependency usage and shared dependencies
+        shell: bash
+        run: |
+          set +e
+
+          echo "=========================================="
+          echo "FINAL DISC DEPENDENCY AUDIT"
+          echo "=========================================="
+
+          echo ""
+          echo "=== 1. DVD DEPENDENCIES ==="
+          for dep in libdvdnav libdvdread dvdcss; do
+            echo ""
+            echo "--- $dep: contrib rules ---"
+            grep -Rni "$dep" vlc/contrib/src \
+              --include='rules.mak' --include='*.mak' \
+              2>/dev/null | head -n 100 || true
+
+            echo ""
+            echo "--- $dep: module and source references ---"
+            grep -Rni "$dep" vlc/modules vlc/src vlc/include \
+              --include='*.c' --include='*.cpp' --include='*.h' \
+              --include='Makefile.am' \
+              2>/dev/null | head -n 100 || true
+          done
+
+          echo ""
+          echo "=== 2. BLU-RAY DEPENDENCY ==="
+          grep -RniE 'libbluray|bluray' \
+            vlc/contrib/src vlc/modules vlc/configure.ac \
+            --include='rules.mak' --include='*.mak' \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            --include='Makefile.am' \
+            2>/dev/null | head -n 220 || true
+
+          echo ""
+          echo "=== 3. SHARED DEPENDENCIES ==="
           for dep in libxml2 freetype2 fontconfig; do
             echo ""
             echo "--- $dep ---"
             grep -Rni "$dep" vlc/contrib/src vlc/modules \
               --include='rules.mak' --include='Makefile.am' \
               --include='*.c' --include='*.h' --include='*.cpp' \
-              2>/dev/null | head -n 70 || true
+              2>/dev/null | head -n 120 || true
           done
 
           echo ""
-          echo "=== 7. GENERATED BUILD EVIDENCE, IF AVAILABLE ==="
+          echo "=== 4. DISC REFERENCES OUTSIDE DISC ACCESS FILES ==="
+          grep -RniE 'dvdnav|dvdread|dvdcss|libbluray|bluray' \
+            vlc/modules vlc/src vlc/include \
+            --exclude='dvdnav.c' \
+            --exclude='dvdread.c' \
+            --exclude='bluray.c' \
+            --exclude='cdda.c' \
+            --include='*.c' --include='*.cpp' --include='*.h' \
+            2>/dev/null | head -n 220 || true
 
+          echo ""
+          echo "=== 5. ANDROID CONTRIBUTION BUILD RULES ==="
+          grep -RniE 'dvdnav|dvdread|dvdcss|bluray|libxml2|freetype2|fontconfig' \
+            vlc/contrib/src \
+            --include='rules.mak' --include='*.mak' \
+            2>/dev/null | head -n 220 || true
+
+          echo ""
+          echo "=== 6. ANDROID DISC CONFIGURATION ==="
+          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
+            -exec grep -n -B 12 -A 12 -E \
+            'enable-dvdread|disable-dvdread|enable-bluray|disable-bluray|disable-vcd|enable-vcd' {} \; \
+            2>/dev/null | head -n 180 || true
+
+          echo ""
+          echo "FINAL DEPENDENCY AUDIT COMPLETE"
+          echo "NO SOURCE FILES MODIFIED"
+
+      - name: Verify Android build inclusion logic
+        shell: bash
+        run: |
+          set +e
+
+          echo "=========================================="
+          echo "ANDROID BUILD INCLUSION VERIFICATION"
+          echo "=========================================="
+
+          echo ""
+          echo "=== 1. ANDROID BUILD ENTRY AND CONFIGURATION ==="
+          grep -RniE 'AVLC_BUILD_JNI|AVLC_CONTRIB_LICENSE|compile-libvlc.sh|compile.sh' \
+            libvlcjni/buildsystem \
+            --include='*.sh' \
+            2>/dev/null | head -n 180 || true
+
+          echo ""
+          echo "=== 2. DEFAULT LICENSE BRANCH ==="
+          grep -Rni -B 8 -A 16 -E \
+            'AVLC_CONTRIB_LICENSE=|GPL v3|enable-dvdread|disable-dvdread' \
+            libvlcjni/buildsystem \
+            --include='*.sh' \
+            2>/dev/null | head -n 180 || true
+
+          echo ""
+          echo "=== 3. MODULE REGISTRATION AND BUILD LISTS ==="
+          grep -RniE 'MODULES_LIST|BUILTINS|plugins\.dat|libvlcjni-modules|blacklist|blacklisted' \
+            libvlcjni/buildsystem libvlcjni/libvlc vlc/modules \
+            --include='*.sh' --include='*.mk' \
+            --include='*.c' --include='*.h' --include='Makefile.am' \
+            2>/dev/null | head -n 260 || true
+
+          echo ""
+          echo "=== 4. DISC MODULE REGISTRATION ==="
+          grep -RniE 'bluray|dvdnav|dvdread|cdda|libbluray' \
+            vlc/modules/MODULES_LIST \
+            vlc/modules/access/Makefile.am \
+            vlc/configure.ac \
+            2>/dev/null | head -n 180 || true
+
+          echo ""
+          echo "=== 5. GENERATED BUILD EVIDENCE, IF AVAILABLE ==="
           find vlc libvlcjni -type f \
             \( -name 'config.log' -o -name 'config.status' \
             -o -name 'libvlcjni.so' -o -name 'libbluray.so' \
@@ -356,15 +426,37 @@ jobs:
             -print 2>/dev/null | head -n 160 || true
 
           echo ""
+          echo "BUILD INCLUSION AUDIT COMPLETE"
+          echo "SOURCE CHECKOUT IS NOT AN APK BUILD"
+
+      - name: Final source and patch status
+        shell: bash
+        run: |
+          set +e
+
           echo "=========================================="
-          echo " BUILD INCLUSION AUDIT COMPLETE"
-          echo " NO SOURCE FILES MODIFIED"
+          echo "FINAL SOURCE AND PATCH STATUS"
           echo "=========================================="
 
-      - name: Verify source and patch status
-        run: |
-          echo "=== VLC ENGINE STATUS ==="
+          echo ""
+          echo "=== LIBVLCJNI SOURCE ==="
+          git -C libvlcjni rev-parse HEAD
+          git -C libvlcjni status --short
+
+          echo ""
+          echo "=== VLC ENGINE SOURCE ==="
+          git -C vlc rev-parse HEAD
           git -C vlc status --short
 
-          echo "=== PATCHED COMMITS ==="
-          git -C vlc log --format="%h %s" 84177b2273abc5c4300234e6e18b55a4d2dd5a03..HEAD
+          echo ""
+          echo "=== MY PLAYER FORK STATUS ==="
+          git status --short
+
+          echo ""
+          echo "=========================================="
+          echo "ALL READ-ONLY AUDITS COMPLETED"
+          echo "NO SOURCE FILES MODIFIED"
+          echo "NETWORK CONFIGURATION NOT MODIFIED"
+          echo "NO LIBVLC OR APK BUILD WAS RUN"
+          echo "=========================================="
+          
