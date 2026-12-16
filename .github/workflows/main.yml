@@ -1,4 +1,4 @@
-name: Verify Official LibVLCJNI
+name: Verify Official VLC Engine
 
 on:
   workflow_dispatch:
@@ -14,24 +14,44 @@ jobs:
       - name: Checkout MY Player fork
         uses: actions/checkout@v4
 
-      - name: Fetch exact VideoLAN commit
+      - name: Fetch exact LibVLCJNI commit
         run: |
           git clone https://code.videolan.org/videolan/libvlcjni.git libvlcjni
           cd libvlcjni
           git fetch origin 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
           git checkout --detach 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
 
-      - name: Locate and inspect official get-vlc.sh
+      - name: Inspect official VLC patches
         run: |
           cd libvlcjni
 
           echo "=== LIBVLCJNI COMMIT ==="
           git rev-parse HEAD
 
-          echo "=== SEARCH GET-VLC.SH ==="
-          find . -type f -name "get-vlc.sh" -print
+          echo "=== PATCH FILE LIST ==="
+          find libvlc/patches -type f -name "*.patch" -print
 
-          echo "=== GET-VLC.SH CONTENT ==="
-          find . -type f -name "get-vlc.sh" -exec cat {} \;
+          echo "=== PATCH CONTENTS ==="
+          find libvlc/patches -type f -name "*.patch" -exec sh -c '
+            for file do
+              echo "===== PATCH: $file ====="
+              cat "$file"
+            done
+          ' sh {} +
 
-          echo "=== END GET-VLC.SH ==="
+      - name: Fetch exact official VLC Engine commit
+        run: |
+          git init vlc
+          cd vlc
+          git remote add origin https://code.videolan.org/videolan/vlc.git
+          git fetch --depth=1 origin 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+          git checkout --detach FETCH_HEAD
+
+          echo "=== OFFICIAL VLC ENGINE COMMIT ==="
+          git rev-parse HEAD
+
+          echo "=== VLC BRANCH INFORMATION ==="
+          git branch -a
+          echo "=== VLC SOURCE ROOT ==="
+          ls -la
+
