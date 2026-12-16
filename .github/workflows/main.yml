@@ -21,21 +21,11 @@ jobs:
           git fetch origin 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
           git checkout --detach 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
 
-      - name: Verify source files
+      - name: Inspect official VLC source selection
         run: |
           cd libvlcjni
-          echo "=== COMMIT ==="
+          echo "=== LIBVLCJNI COMMIT ==="
           git rev-parse HEAD
-          echo "=== ROOT FILES ==="
-          ls -la
-          echo "=== BUILD SCRIPT CHECK ==="
-          test -f buildsystem/compile-libvlc.sh
-          echo "compile-libvlc.sh FOUND"
-
-      - name: Inspect LibVLC build script
-        run: |
-          cd libvlcjni
-          echo "=== SCRIPT LINES 700-900p ==="
-          sed -n '700,900p' buildsystem/compile-libvlc.sh
-          echo "=== SCRIPT END ==="
-          
+          echo "=== GET-VLC.SH ==="
+          cat get-vlc.sh
+          echo "=== END GET-VLC.SH ==="
