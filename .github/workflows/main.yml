@@ -1,4 +1,4 @@
-name: Verify Official VLC Engine
+name: Audit Official VLC Engine
 
 on:
   workflow_dispatch:
@@ -7,51 +7,75 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  audit:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout MY Player fork
         uses: actions/checkout@v4
 
-      - name: Fetch exact LibVLCJNI commit
+      - name: Fetch exact official LibVLCJNI
         run: |
-          git clone https://code.videolan.org/videolan/libvlcjni.git libvlcjni
-          cd libvlcjni
-          git fetch origin 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
-          git checkout --detach 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
-
-      - name: Inspect official VLC patches
-        run: |
-          cd libvlcjni
+          git clone --no-checkout https://code.videolan.org/videolan/libvlcjni.git libvlcjni
+          git -C libvlcjni fetch --depth=1 origin 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+          git -C libvlcjni checkout --detach FETCH_HEAD
 
           echo "=== LIBVLCJNI COMMIT ==="
-          git rev-parse HEAD
+          git -C libvlcjni rev-parse HEAD
 
-          echo "=== PATCH FILE LIST ==="
-          find libvlc/patches -type f -name "*.patch" -print
-
-          echo "=== PATCH CONTENTS ==="
-          find libvlc/patches -type f -name "*.patch" -exec sh -c '
-            for file do
-              echo "===== PATCH: $file ====="
-              cat "$file"
-            done
-          ' sh {} +
-
-      - name: Fetch exact official VLC Engine commit
+      - name: Fetch exact official VLC Engine
         run: |
           git init vlc
-          cd vlc
-          git remote add origin https://code.videolan.org/videolan/vlc.git
-          git fetch --depth=1 origin 84177b2273abc5c4300234e6e18b55a4d2dd5a03
-          git checkout --detach FETCH_HEAD
+          git -C vlc remote add origin https://code.videolan.org/videolan/vlc.git
+          git -C vlc fetch --depth=1 origin 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+          git -C vlc checkout --detach FETCH_HEAD
 
-          echo "=== OFFICIAL VLC ENGINE COMMIT ==="
-          git rev-parse HEAD
+          echo "=== VLC ENGINE BASE COMMIT ==="
+          git -C vlc rev-parse HEAD
 
-          echo "=== VLC BRANCH INFORMATION ==="
-          git branch -a
-          echo "=== VLC SOURCE ROOT ==="
-          ls -la
+      - name: Apply official Android patches
+        run: |
+          set -e
 
+          git -C vlc config user.name "MY Player Audit"
+          git -C vlc config user.email "audit@example.com"
+
+          echo "=== PATCH FILE COUNT ==="
+          find libvlcjni/libvlc/patches -maxdepth 1 -type f -name "*.patch" | wc -l
+
+          echo "=== APPLYING PATCHES ==="
+          for patch in libvlcjni/libvlc/patches/*.patch; do
+            echo "APPLYING: $(basename "$patch")"
+            git -C vlc am --message-id "$GITHUB_WORKSPACE/$patch"
+          done
+
+          echo "=== FINAL VLC ENGINE COMMIT ==="
+          git -C vlc log -1 --format="%H%n%s"
+
+          echo "=== PATCH HISTORY ==="
+          git -C vlc log -21 --oneline
+
+          echo "=== PATCH COUNT APPLIED ==="
+          git -C vlc rev-list --count 84177b2273abc5c4300234e6e18b55a4d2dd5a03..HEAD
+
+      - name: Inspect VLC feature module directories
+        run: |
+          echo "=== NETWORK MODULE DIRECTORIES ==="
+          find vlc/modules -type d | grep -Ei '/(ftp|sftp|smb|nfs|upnp|http|https|access|stream_out)' | sort || true
+
+          echo "=== VIDEO AND CONTAINER MODULE DIRECTORIES ==="
+          find vlc/modules -type d | grep -Ei '/(avcodec|avformat|matroska|mp4|webm|mkv|hevc|h264|av1|vp9)' | sort || true
+
+          echo "=== AUDIO MODULE DIRECTORIES ==="
+          find vlc/modules -type d | grep -Ei '/(audio|codec|demux)' | sort || true
+
+          echo "=== DISC AND IMMERSIVE MODULE DIRECTORIES ==="
+          find vlc/modules -type d | grep -Ei '/(bluray|dvd|cdda|vcd|360|ambisonic|spatial)' | sort || true
+
+      - name: Verify source and patch status
+        run: |
+          echo "=== VLC ENGINE STATUS ==="
+          git -C vlc status --short
+
+          echo "=== PATCHED COMMITS ==="
+          git -C vlc log --format="%h %s" 84177b2273abc5c4300234e6e18b55a4d2dd5a03..HEAD
