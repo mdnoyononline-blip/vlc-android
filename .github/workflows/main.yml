@@ -210,6 +210,77 @@ jobs:
           echo " NO SOURCE FILES MODIFIED"
           echo "=========================================="
 
+      - name: Audit Disc Playback Dependencies
+        shell: bash
+        run: |
+          set +e
+
+          echo "========================================"
+          echo "1. DISC MODULE SOURCE FILES"
+          echo "========================================"
+
+          find vlc/modules -type f \
+            \( -iname '*dvd*' -o -iname '*bluray*' -o -iname '*cdda*' -o -iname '*disc*' \) \
+            -print
+
+          echo ""
+          echo "========================================"
+          echo "2. DISC DEPENDENCY REFERENCES"
+          echo "========================================"
+
+          grep -RInE \
+            'libdvdread|dvdread|libdvdnav|dvdnav|libbluray|bluray|libudfread|udfread|libcdio|cdio|CDDA|cdda' \
+            vlc/modules vlc/src vlc/include vlc/contrib/src \
+            --include='*.c' --include='*.h' --include='*.cpp' \
+            --include='*.mak' --include='*.am' --include='*.ac' \
+            2>/dev/null | head -n 300
+
+          echo ""
+          echo "========================================"
+          echo "3. REFERENCES OUTSIDE DISC ACCESS FILES"
+          echo "========================================"
+
+          grep -RInE \
+            'libdvdread|dvdread|libdvdnav|dvdnav|libbluray|bluray|libudfread|udfread|libcdio|cdio|CDDA|cdda' \
+            vlc/modules vlc/src vlc/include \
+            --include='*.c' --include='*.h' --include='*.cpp' \
+            2>/dev/null \
+            | grep -vE '/(dvdnav|dvdread|bluray|cdda)\.c:' \
+            | head -n 200
+
+          echo ""
+          echo "========================================"
+          echo "4. DISC RELATED CONTRIB BUILD RULES"
+          echo "========================================"
+
+          find vlc/contrib/src -type f -name 'rules.mak' \
+            -exec grep -HnE \
+            'dvdread|dvdnav|bluray|udfread|cdio' {} \; \
+            2>/dev/null
+
+          echo ""
+          echo "========================================"
+          echo "5. ANDROID BUILD SCRIPT DISC FLAGS"
+          echo "========================================"
+
+          find libvlcjni/buildsystem -name 'compile-libvlc.sh' -type f \
+            -exec grep -n -B 8 -A 8 -E \
+            'enable-dvdread|disable-dvdread|enable-bluray|disable-bluray|disable-vcd|enable-vcd' {} \;
+
+          echo ""
+          echo "========================================"
+          echo "6. DISC DEPENDENCY SUMMARY"
+          echo "========================================"
+
+          echo "Checking references to DVD, Blu-ray and Audio CD dependencies."
+          echo "Source presence does not prove that a dependency is compiled into Android."
+
+          echo ""
+          echo "========================================"
+          echo "DISC DEPENDENCY AUDIT COMPLETE"
+          echo "NO SOURCE FILES MODIFIED"
+          echo "========================================"
+
       - name: Verify source and patch status
         run: |
           echo "=== VLC ENGINE STATUS ==="
@@ -217,4 +288,3 @@ jobs:
 
           echo "=== PATCHED COMMITS ==="
           git -C vlc log --format="%h %s" 84177b2273abc5c4300234e6e18b55a4d2dd5a03..HEAD
-          
