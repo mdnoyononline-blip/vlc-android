@@ -72,6 +72,37 @@ jobs:
           echo "=== DISC AND IMMERSIVE MODULE DIRECTORIES ==="
           find vlc/modules -type d | grep -Ei '/(bluray|dvd|cdda|vcd|360|ambisonic|spatial)' | sort || true
 
+      - name: Audit Screen Capture Recording and Streaming
+        run: |
+          echo "=== SCREEN CAPTURE REFERENCES ==="
+          grep -RniE 'screen[_-]?capture|screen://|screen access|screen input' vlc/modules vlc/configure.ac 2>/dev/null | head -250 || true
+
+          echo "=== RECORDING REFERENCES ==="
+          grep -RniE 'recording|record module|stream_filter_record|access_output.*file' vlc/modules vlc/configure.ac 2>/dev/null | head -250 || true
+
+          echo "=== SCREEN STREAMING REFERENCES ==="
+          grep -RniE 'screen.*stream|screen.*capture|screen.*record' vlc/modules vlc/configure.ac 2>/dev/null | head -250 || true
+
+          echo "=== SCREEN MODULE FILES ==="
+          find vlc/modules/access/screen -maxdepth 2 -type f -print 2>/dev/null || true
+
+          echo "=== RECORDING MODULE FILES ==="
+          find vlc/modules -iname '*record*' -o -iname '*screen*' 2>/dev/null || true
+
+      - name: Audit Requested Network Protocols
+        run: |
+          echo "=== NETWORK PROTOCOL SOURCE REFERENCES ==="
+          grep -RniE 'rtmp|srt|ftps|sftp|ftp|nfs|smb2|mms|rtsp|rtp|udp|https|http|dash|hls' \
+            vlc/modules/access \
+            vlc/modules/demux \
+            vlc/modules/stream_out \
+            vlc/configure.ac 2>/dev/null | head -500 || true
+
+          echo "=== NETWORK MODULE BUILD FILES ==="
+          find vlc/modules/access vlc/modules/demux vlc/modules/stream_out \
+            -maxdepth 3 -type f \( -name 'Makefile.am' -o -name '*.c' -o -name '*.cpp' \) \
+            | sort | head -300
+
       - name: Verify source and patch status
         run: |
           echo "=== VLC ENGINE STATUS ==="
