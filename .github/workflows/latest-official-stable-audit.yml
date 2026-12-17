@@ -2,6 +2,9 @@ name: Audit Latest Official Stable LibVLC 3.0.24
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - myplayer-source-pruning
 
 permissions:
   contents: read
