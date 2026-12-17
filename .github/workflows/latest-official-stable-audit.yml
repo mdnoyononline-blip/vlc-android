@@ -1,0 +1,318 @@
+name: Audit Latest Official Stable LibVLC 3.0.24
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout MY Player repository
+        uses: actions/checkout@v4
+
+      - name: Install audit tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl python3
+
+      - name: Create audit folder
+        run: |
+          mkdir -p audit
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          echo "MY PLAYER - OFFICIAL STABLE LIBVLC AUDIT" > "$REPORT"
+          echo "Date: $(date -u)" >> "$REPORT"
+          echo "This is a READ-ONLY audit." >> "$REPORT"
+          echo "No VLC source files are modified." >> "$REPORT"
+          echo "No build is performed." >> "$REPORT"
+          echo " " >> "$REPORT"
+
+      - name: Inspect official VideoLAN Android build script
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          curl -fL \
+            https://raw.githubusercontent.com/videolan/vlc-android/master/buildsystem/compile.sh \
+            -o /tmp/official-android-compile.sh
+
+          {
+            echo "========================================"
+            echo "1. OFFICIAL ANDROID BUILD SCRIPT"
+            echo "========================================"
+
+            echo "Source:"
+            echo "https://github.com/videolan/vlc-android"
+
+            echo ""
+            echo "JNI tested hashes and branches:"
+            grep -nE 'LIBVLCJNI_TESTED_HASH|LIBVLCJNI_BRANCH|LIBVLCJNI_REPOSITORY' \
+              /tmp/official-android-compile.sh || true
+
+            echo ""
+            echo "Android ABI support:"
+            grep -nE 'arm64-v8a|armeabi-v7a|ANDROID_ABI' \
+              /tmp/official-android-compile.sh | head -60 || true
+
+            echo ""
+            echo "VLC source fetching instructions:"
+            grep -nE 'get-vlc.sh|VLC_SRC_DIR|VLC_LIBJNI_PATH' \
+              /tmp/official-android-compile.sh || true
+
+          } >> "$REPORT"
+
+      - name: Verify official VLC 3.0.24 tag
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "2. OFFICIAL VLC ENGINE 3.0.24"
+            echo "========================================"
+
+            echo "Official source:"
+            echo "https://code.videolan.org/videolan/vlc.git"
+
+            echo ""
+            echo "Remote tag information:"
+            git ls-remote \
+              https://code.videolan.org/videolan/vlc.git \
+              'refs/tags/3.0.24' \
+              'refs/tags/3.0.24^{}' || true
+
+            echo ""
+            echo "Official release archive:"
+            echo "https://downloads.videolan.org/videolan/vlc/3.0.24/"
+
+          } >> "$REPORT"
+
+      - name: Read official Android 3.x JNI tested commit
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          python3 - <<'PY'
+          import re
+
+          text = open(
+              "/tmp/official-android-compile.sh",
+              encoding="utf-8"
+          ).read()
+
+          match = re.search(
+              r'else\s+LIBVLCJNI_TESTED_HASH=([0-9a-f]{40})'
+              r'\s+LIBVLCJNI_BRANCH="libvlcjni-3\.x"',
+              text
+          )
+
+          with open("/tmp/official-jni-hash.txt", "w") as f:
+              if match:
+                  f.write(match.group(1))
+              else:
+                  f.write("NOT_FOUND")
+          PY
+
+          JNI_HASH="$(cat /tmp/official-jni-hash.txt)"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "3. OFFICIAL LIBVLCJNI 3.x PIN"
+            echo "========================================"
+            echo "Official tested JNI commit: $JNI_HASH"
+            echo "Official branch: libvlcjni-3.x"
+          } >> "$REPORT"
+
+          if [ "$JNI_HASH" = "NOT_FOUND" ]; then
+            echo "ERROR: Could not identify official JNI tested hash." >> "$REPORT"
+            exit 1
+          fi
+
+      - name: Fetch and inspect exact official JNI commit
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+          JNI_HASH="$(cat /tmp/official-jni-hash.txt)"
+
+          git clone \
+            --single-branch \
+            --branch libvlcjni-3.x \
+            https://code.videolan.org/videolan/libvlcjni.git \
+            /tmp/official-libvlcjni
+
+          cd /tmp/official-libvlcjni
+
+          git fetch origin "$JNI_HASH"
+          git checkout --detach "$JNI_HASH"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "4. FETCHED OFFICIAL LIBVLCJNI"
+            echo "========================================"
+            echo "Checked out commit:"
+            git rev-parse HEAD
+
+            echo ""
+            echo "Commit date:"
+            git show -s --format=%cI HEAD
+
+            echo ""
+            echo "Commit subject:"
+            git show -s --format=%s HEAD
+
+            echo ""
+            echo "Working tree status:"
+            git status --short
+
+            echo ""
+            echo "JNI get-vlc.sh source:"
+            echo "----------------------------------------"
+            if [ -f buildsystem/get-vlc.sh ]; then
+              cat buildsystem/get-vlc.sh
+            else
+              echo "get-vlc.sh NOT FOUND"
+            fi
+
+            echo ""
+            echo "VLC source-related references:"
+            if [ -f buildsystem/get-vlc.sh ]; then
+              grep -nEi \
+                'VLC|branch|commit|checkout|reset|fetch|clone|tag|3\.0' \
+                buildsystem/get-vlc.sh || true
+            fi
+
+          } >> "$REPORT"
+
+      - name: Inspect official Android LibVLC build configuration
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+          cd /tmp/official-libvlcjni
+
+          {
+            echo ""
+            echo "========================================"
+            echo "5. ANDROID LIBVLC BUILD CONFIGURATION"
+            echo "========================================"
+
+            if [ -f buildsystem/compile-libvlc.sh ]; then
+              echo "Android compile-libvlc.sh:"
+              echo "----------------------------------------"
+              grep -nE \
+                'enable-|disable-|ABI|ARCH|contrib|configure' \
+                buildsystem/compile-libvlc.sh || true
+            else
+              echo "compile-libvlc.sh NOT FOUND"
+            fi
+
+            echo ""
+            echo "Contrib and VLC source references:"
+            grep -RInE \
+              'VLC_CONTRIB|CONTRIB_SHA|VLC_SRC|VLC_VERSION|VLC_COMMIT' \
+              buildsystem 2>/dev/null | head -200 || true
+
+          } >> "$REPORT"
+
+      - name: Compare with previous MY Player source pins
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "6. PREVIOUS MY PLAYER SOURCE PINS"
+            echo "========================================"
+
+            echo "Previously audited LibVLCJNI:"
+            echo "0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
+
+            echo ""
+            echo "Previously audited VLC engine:"
+            echo "84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+
+            echo ""
+            echo "These are comparison references only."
+            echo "No project source pins have been changed."
+
+          } >> "$REPORT"
+
+      - name: Record compatibility audit requirements
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "7. MY PLAYER REQUIRED COMPATIBILITY"
+            echo "========================================"
+
+            echo "VIDEO CODECS TO PRESERVE:"
+            echo "H.264 / AVC"
+            echo "H.265 / HEVC Main and Main10"
+            echo "AV1"
+            echo "VP9"
+
+            echo ""
+            echo "AUDIO CODECS TO PRESERVE:"
+            echo "AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
+
+            echo ""
+            echo "CONTAINERS TO PRESERVE:"
+            echo "MKV, MP4, WebM"
+
+            echo ""
+            echo "NETWORK SUPPORT TO PRESERVE:"
+            echo "RTSP, RTMP, SRT, MMS"
+            echo "HTTP, HTTPS, UDP, RTP"
+            echo "FTP, FTPS, SFTP"
+            echo "SMB, SMB2, NFS"
+            echo "HLS, DASH, UPnP, DLNA"
+
+            echo ""
+            echo "USER SAFETY RULE:"
+            echo "If removal might break a required feature, KEEP IT."
+            echo "If uncertain, KEEP IT."
+            echo "Playback compatibility has priority over APK size."
+
+          } >> "$REPORT"
+
+      - name: Finalize audit report
+        run: |
+          REPORT="audit/latest-official-stable-audit.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "8. AUDIT STATUS"
+            echo "========================================"
+
+            echo "This workflow did not:"
+            echo "- Modify VLC source files"
+            echo "- Modify LibVLCJNI source files"
+            echo "- Change Android build flags"
+            echo "- Remove any module or dependency"
+            echo "- Build LibVLC"
+            echo "- Build an AAR or APK"
+
+            echo ""
+            echo "MANUAL REVIEW REQUIRED:"
+            echo "The exact engine commit selected by get-vlc.sh"
+            echo "must be compared with the official VLC 3.0.24 tag."
+            echo "Source presence alone does not prove APK inclusion."
+
+            echo ""
+            echo "END OF READ-ONLY AUDIT"
+
+          } >> "$REPORT"
+
+          echo "Audit report created:"
+          cat "$REPORT"
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: latest-official-stable-audit
+          path: audit/latest-official-stable-audit.txt
+          retention-days: 14
