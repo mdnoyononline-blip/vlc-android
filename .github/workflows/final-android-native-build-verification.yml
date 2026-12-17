@@ -32,6 +32,8 @@ jobs:
         run: |
           mkdir -p "verification-output/$ABI"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.name "MY Player Build"
+          git config --global user.email "myplayer-build@users.noreply.github.com"
 
       - name: Verify source build configuration
         run: |
@@ -51,7 +53,6 @@ jobs:
 
           STATUS=${PIPESTATUS[0]}
           echo "$STATUS" > "verification-output/$ABI/build-exit-code.txt"
-
           exit 0
 
       - name: Inspect native build and AAR
@@ -186,6 +187,8 @@ jobs:
         run: |
           mkdir -p "verification-output/$ABI"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global user.name "MY Player Build"
+          git config --global user.email "myplayer-build@users.noreply.github.com"
 
       - name: Verify source build configuration
         run: |
@@ -205,7 +208,6 @@ jobs:
 
           STATUS=${PIPESTATUS[0]}
           echo "$STATUS" > "verification-output/$ABI/build-exit-code.txt"
-
           exit 0
 
       - name: Inspect native build and AAR
@@ -317,4 +319,3 @@ jobs:
           path: verification-output/armeabi-v7a/
           if-no-files-found: warn
           retention-days: 14
-          
