@@ -21,26 +21,31 @@ jobs:
         with:
           ref: myplayer-source-pruning
 
-      - name: Install tools
+      - name: Install audit tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y git grep findutils
+          sudo apt-get install -y git grep findutils coreutils
 
       - name: Prepare isolated audit workspace
         run: |
           set -e
           mkdir -p "$RUNNER_TEMP/myplayer-audit"
           mkdir -p "$GITHUB_WORKSPACE/audit-report"
-          echo "MY PLAYER DEEP DEPENDENCY AUDIT" \
-            > "$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-          echo "Branch: myplayer-source-pruning" \
-            >> "$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-          echo "Mode: READ ONLY" \
-            >> "$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo "MY PLAYER DEEP DEPENDENCY AUDIT"
+            echo "Date: $(date -u)"
+            echo "Branch: myplayer-source-pruning"
+            echo "Mode: READ ONLY"
+            echo "No source or build configuration changes authorized."
+          } > "$REPORT"
 
       - name: Fetch official LibVLCJNI
         run: |
           set -e
+
           SRC="$RUNNER_TEMP/myplayer-audit"
           cd "$SRC"
 
@@ -56,6 +61,7 @@ jobs:
           {
             echo
             echo "=== OFFICIAL JNI ==="
+            git remote -v
             git log -1 --format=fuller
             echo "JNI PIN VERIFIED: $JNI_PIN"
           } >> "$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -63,6 +69,7 @@ jobs:
       - name: Verify Android engine pin
         run: |
           set -e
+
           JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
           SCRIPT="$JNI/buildsystem/get-vlc.sh"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -75,20 +82,19 @@ jobs:
           } >> "$REPORT"
 
           if grep -Fq "$EXPECTED" "$SCRIPT"; then
-            echo "PASS: Official Android engine pin confirmed." \
-              >> "$REPORT"
+            echo "PASS: Official Android engine pin confirmed." >> "$REPORT"
           else
-            echo "FAIL: Expected engine pin not confirmed." \
-              >> "$REPORT"
+            echo "FAIL: Expected engine pin not confirmed." >> "$REPORT"
             exit 1
           fi
 
           grep -nE 'VLC_TESTED_HASH|VLC_BRANCH|VLC_REPOSITORY' \
-            "$SCRIPT" >> "$REPORT"
+            "$SCRIPT" >> "$REPORT" 2>&1 || true
 
-      - name: Fetch exact VLC release and Android engine
+      - name: Fetch VLC release and checkout Android engine
         run: |
           set -e
+
           SRC="$RUNNER_TEMP/myplayer-audit"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
 
@@ -103,11 +109,20 @@ jobs:
           git fetch origin refs/tags/3.0.24:refs/tags/3.0.24
           git fetch origin "$ENGINE"
 
+          git checkout --detach "$ENGINE"
+
+          ACTUAL="$(git rev-parse HEAD)"
+
+          if [ "$ACTUAL" != "$ENGINE" ]; then
+            echo "ERROR: Android engine checkout mismatch." >> "$REPORT"
+            exit 1
+          fi
+
           {
             echo
-            echo "=== VLC RELEASE AND ENGINE ==="
-            echo "VLC 3.0.24: $RELEASE"
-            echo "Android engine: $ENGINE"
+            echo "=== VLC RELEASE AND ANDROID ENGINE ==="
+            echo "Official VLC 3.0.24: $RELEASE"
+            echo "Checked out Android engine: $ACTUAL"
 
             if git merge-base --is-ancestor "$RELEASE" "$ENGINE"; then
               echo "PASS: Release is an ancestor of Android engine."
@@ -116,9 +131,15 @@ jobs:
             else
               echo "UNKNOWN: Release ancestry not confirmed."
             fi
+
+            echo
+            echo "=== ACTUAL CHECKED OUT SOURCE ==="
+            git log -1 --format=fuller
+            echo
+            echo "Source directory: $PWD"
           } >> "$REPORT"
 
-      - name: Verify Android patches against both VLC revisions
+      - name: Verify Android patches against both revisions
         id: patches
         continue-on-error: true
         run: |
@@ -162,8 +183,11 @@ jobs:
 
             rm -rf "$DEST"
 
-            git -C "$VLC" worktree add --detach "$DEST" "$BASE" \
-              >> "$REPORT" 2>&1 || return 1
+            if ! git -C "$VLC" worktree add --detach "$DEST" "$BASE" \
+              >> "$REPORT" 2>&1; then
+              echo "RESULT: UNKNOWN - checkout failed: $LABEL" >> "$REPORT"
+              return 1
+            fi
 
             APPLIED=0
             FAILED=0
@@ -173,7 +197,7 @@ jobs:
                 APPLIED=$((APPLIED + 1))
               else
                 FAILED=$((FAILED + 1))
-                git -C "$DEST" am --abort >/dev/null 2>&1
+                git -C "$DEST" am --abort >/dev/null 2>&1 || true
                 break
               fi
             done
@@ -188,15 +212,16 @@ jobs:
             if [ "$FAILED" -eq 0 ] && \
                [ "$APPLIED" -eq "${#PATCHES[@]}" ]; then
               echo "RESULT: PASS" >> "$REPORT"
+              RESULT=0
             else
               echo "RESULT: FAIL - REVIEW REQUIRED" >> "$REPORT"
+              RESULT=1
             fi
 
             git -C "$VLC" worktree remove --force "$DEST" \
-              >/dev/null 2>&1
+              >/dev/null 2>&1 || true
 
-            [ "$FAILED" -eq 0 ] && \
-              [ "$APPLIED" -eq "${#PATCHES[@]}" ]
+            return "$RESULT"
           }
 
           RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
@@ -236,7 +261,7 @@ jobs:
             'version|url|sha|hash|configure|enable|disable|avcodec|avformat|decoder|hevc|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
             {} \; >> "$REPORT" 2>&1
 
-          echo "FFmpeg source version and exact decoder build status require further verification." \
+          echo "Exact compiled FFmpeg decoder inclusion is not established without build verification." \
             >> "$REPORT"
 
       - name: Inspect codec plugin registration
@@ -251,22 +276,18 @@ jobs:
             echo "=== CODEC PLUGIN REGISTRATION ==="
           } >> "$REPORT"
 
-          for CODEC in avcodec matroska mp4; do
-            echo "--- $CODEC ---" >> "$REPORT"
-
-            find "$VLC/modules" -type f \
-              \( -name 'Makefile.am' -o -name 'modules.am' \
-                 -o -name '*.c' -o -name '*.h' \) \
-              -exec grep -nHi "$CODEC" {} \; \
-              >> "$REPORT" 2>&1
-          done
+          find "$VLC/modules" -type f \
+            \( -name 'Makefile.am' -o -name 'modules.am' \
+               -o -name '*.c' -o -name '*.h' \) \
+            -exec grep -nHiE \
+            'avcodec|matroska|mp4|hevc|h264|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
+            {} \; >> "$REPORT" 2>&1 || true
 
           git -C "$VLC" grep -nEi \
             'avcodec_plugin|vlc_entry.*avcodec|set_callbacks|avcodec_register' \
-            HEAD -- modules \
-            >> "$REPORT" 2>&1 || true
+            HEAD -- modules >> "$REPORT" 2>&1 || true
 
-          echo "Registration references are evidence, not proof of final binary inclusion." \
+          echo "Registration references are not proof of final binary inclusion." \
             >> "$REPORT"
 
       - name: Inspect Android codec and network flags
@@ -358,7 +379,21 @@ jobs:
           echo "No APK/AAR was built. Final ABI and native inclusion remain UNKNOWN." \
             >> "$REPORT"
 
-      - name: Generate safety decision
+      - name: Verify no MY Player source modifications
+        if: always()
+        run: |
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== MY PLAYER REPOSITORY SAFETY ==="
+            git status --short
+            echo
+            echo "No MY Player source files intentionally modified."
+            echo "External source repositories stored outside workspace."
+          } >> "$REPORT"
+
+      - name: Generate final safety decision
         if: always()
         run: |
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -404,6 +439,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MY-Player-Deep-Dependency-Audit
-          path: audit-report/
+          path: audit-report/DEEP-AUDIT.txt
           if-no-files-found: warn
           retention-days: 30
