@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+      options: --user 0:0
     timeout-minutes: 360
 
     env:
@@ -29,14 +30,14 @@ jobs:
 
       - name: Prepare report directory
         run: |
-          mkdir -p verification-output/$ABI
+          mkdir -p "verification-output/$ABI"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Verify source build configuration
         run: |
           set -e
           grep -q "$EXPECTED_JNI" buildsystem/compile.sh
-          echo "Expected JNI pin found in compile.sh"
+          echo "Expected JNI pin found"
           echo "ABI: $ABI"
           echo "Expected JNI: $EXPECTED_JNI"
           echo "Expected Engine: $EXPECTED_ENGINE"
@@ -47,8 +48,10 @@ jobs:
           set +e
           ./buildsystem/compile.sh -l -a "$ARCH" -t 2>&1 \
             | tee "verification-output/$ABI/build.log"
+
           STATUS=${PIPESTATUS[0]}
           echo "$STATUS" > "verification-output/$ABI/build-exit-code.txt"
+
           exit 0
 
       - name: Inspect native build and AAR
@@ -56,9 +59,12 @@ jobs:
         shell: bash
         run: |
           set +e
+
           OUT="verification-output/$ABI"
           JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
           AAR_DIR="$JNI_DIR/libvlc/build/outputs/aar"
+
+          mkdir -p "$OUT"
 
           {
             echo "MY PLAYER ANDROID NATIVE BUILD REPORT"
@@ -95,8 +101,10 @@ jobs:
             if [ -d "$GITHUB_WORKSPACE/.dbg/$ABI" ]; then
               find "$GITHUB_WORKSPACE/.dbg/$ABI" \
                 -maxdepth 1 -type f -name '*.so' -printf '%f\n'
+
               mkdir -p "$OUT/native-libs"
-              cp "$GITHUB_WORKSPACE/.dbg/$ABI"/*.so "$OUT/native-libs/" 2>/dev/null
+              cp "$GITHUB_WORKSPACE/.dbg/$ABI"/*.so \
+                "$OUT/native-libs/" 2>/dev/null
             else
               echo "Native output directory not found"
             fi
@@ -105,12 +113,14 @@ jobs:
             echo "AAR FILES:"
             if [ -d "$AAR_DIR" ]; then
               find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' -print
+
               mkdir -p "$OUT/aar"
               find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' \
                 -exec cp {} "$OUT/aar/" \;
             else
               echo "AAR output directory not found"
             fi
+
           } > "$OUT/BUILD-REPORT.txt"
 
           cat "$OUT/BUILD-REPORT.txt"
@@ -120,10 +130,12 @@ jobs:
         shell: bash
         run: |
           set -e
+
           OUT="verification-output/$ABI"
           JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
           AAR_DIR="$OUT/aar"
 
+          test -f "$OUT/build-exit-code.txt"
           test "$(cat "$OUT/build-exit-code.txt")" = "0"
 
           ACTUAL_JNI=$(git -C "$JNI_DIR" rev-parse HEAD)
@@ -132,10 +144,13 @@ jobs:
           test "$ACTUAL_JNI" = "$EXPECTED_JNI"
           test "$ACTUAL_ENGINE" = "$EXPECTED_ENGINE"
 
-          AAR=$(find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' | head -n 1)
+          AAR=$(find "$AAR_DIR" -maxdepth 1 -type f \
+            -name '*.aar' | head -n 1)
+
           test -n "$AAR"
 
           unzip -Z1 "$AAR" > "$OUT/aar-contents.txt"
+
           grep -E "^jni/$ABI/.*\.so$" "$OUT/aar-contents.txt"
 
           echo "BUILD AND AAR ABI CHECK PASSED"
@@ -154,6 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+      options: --user 0:0
     timeout-minutes: 360
 
     env:
@@ -168,14 +184,14 @@ jobs:
 
       - name: Prepare report directory
         run: |
-          mkdir -p verification-output/$ABI
+          mkdir -p "verification-output/$ABI"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Verify source build configuration
         run: |
           set -e
           grep -q "$EXPECTED_JNI" buildsystem/compile.sh
-          echo "Expected JNI pin found in compile.sh"
+          echo "Expected JNI pin found"
           echo "ABI: $ABI"
           echo "Expected JNI: $EXPECTED_JNI"
           echo "Expected Engine: $EXPECTED_ENGINE"
@@ -186,8 +202,10 @@ jobs:
           set +e
           ./buildsystem/compile.sh -l -a "$ARCH" -t 2>&1 \
             | tee "verification-output/$ABI/build.log"
+
           STATUS=${PIPESTATUS[0]}
           echo "$STATUS" > "verification-output/$ABI/build-exit-code.txt"
+
           exit 0
 
       - name: Inspect native build and AAR
@@ -195,9 +213,12 @@ jobs:
         shell: bash
         run: |
           set +e
+
           OUT="verification-output/$ABI"
           JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
           AAR_DIR="$JNI_DIR/libvlc/build/outputs/aar"
+
+          mkdir -p "$OUT"
 
           {
             echo "MY PLAYER ANDROID NATIVE BUILD REPORT"
@@ -234,8 +255,10 @@ jobs:
             if [ -d "$GITHUB_WORKSPACE/.dbg/$ABI" ]; then
               find "$GITHUB_WORKSPACE/.dbg/$ABI" \
                 -maxdepth 1 -type f -name '*.so' -printf '%f\n'
+
               mkdir -p "$OUT/native-libs"
-              cp "$GITHUB_WORKSPACE/.dbg/$ABI"/*.so "$OUT/native-libs/" 2>/dev/null
+              cp "$GITHUB_WORKSPACE/.dbg/$ABI"/*.so \
+                "$OUT/native-libs/" 2>/dev/null
             else
               echo "Native output directory not found"
             fi
@@ -244,12 +267,14 @@ jobs:
             echo "AAR FILES:"
             if [ -d "$AAR_DIR" ]; then
               find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' -print
+
               mkdir -p "$OUT/aar"
               find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' \
                 -exec cp {} "$OUT/aar/" \;
             else
               echo "AAR output directory not found"
             fi
+
           } > "$OUT/BUILD-REPORT.txt"
 
           cat "$OUT/BUILD-REPORT.txt"
@@ -259,10 +284,12 @@ jobs:
         shell: bash
         run: |
           set -e
+
           OUT="verification-output/$ABI"
           JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
           AAR_DIR="$OUT/aar"
 
+          test -f "$OUT/build-exit-code.txt"
           test "$(cat "$OUT/build-exit-code.txt")" = "0"
 
           ACTUAL_JNI=$(git -C "$JNI_DIR" rev-parse HEAD)
@@ -271,10 +298,13 @@ jobs:
           test "$ACTUAL_JNI" = "$EXPECTED_JNI"
           test "$ACTUAL_ENGINE" = "$EXPECTED_ENGINE"
 
-          AAR=$(find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' | head -n 1)
+          AAR=$(find "$AAR_DIR" -maxdepth 1 -type f \
+            -name '*.aar' | head -n 1)
+
           test -n "$AAR"
 
           unzip -Z1 "$AAR" > "$OUT/aar-contents.txt"
+
           grep -E "^jni/$ABI/.*\.so$" "$OUT/aar-contents.txt"
 
           echo "BUILD AND AAR ABI CHECK PASSED"
@@ -287,3 +317,4 @@ jobs:
           path: verification-output/armeabi-v7a/
           if-no-files-found: warn
           retention-days: 14
+          
