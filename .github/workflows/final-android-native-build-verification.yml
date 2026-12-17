@@ -1,0 +1,289 @@
+name: MY Player - Actual Android Native Build Verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - myplayer-source-pruning
+
+permissions:
+  contents: read
+
+jobs:
+  build-arm64:
+    name: Build LibVLC - arm64-v8a
+    runs-on: ubuntu-latest
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+    timeout-minutes: 360
+
+    env:
+      ABI: arm64-v8a
+      ARCH: arm64
+      EXPECTED_JNI: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      EXPECTED_ENGINE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+    steps:
+      - name: Checkout MY Player source
+        uses: actions/checkout@v4
+
+      - name: Prepare report directory
+        run: |
+          mkdir -p verification-output/$ABI
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Verify source build configuration
+        run: |
+          set -e
+          grep -q "$EXPECTED_JNI" buildsystem/compile.sh
+          echo "Expected JNI pin found in compile.sh"
+          echo "ABI: $ABI"
+          echo "Expected JNI: $EXPECTED_JNI"
+          echo "Expected Engine: $EXPECTED_ENGINE"
+
+      - name: Build official Android LibVLC
+        shell: bash
+        run: |
+          set +e
+          ./buildsystem/compile.sh -l -a "$ARCH" -t 2>&1 \
+            | tee "verification-output/$ABI/build.log"
+          STATUS=${PIPESTATUS[0]}
+          echo "$STATUS" > "verification-output/$ABI/build-exit-code.txt"
+          exit 0
+
+      - name: Inspect native build and AAR
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          OUT="verification-output/$ABI"
+          JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
+          AAR_DIR="$JNI_DIR/libvlc/build/outputs/aar"
+
+          {
+            echo "MY PLAYER ANDROID NATIVE BUILD REPORT"
+            echo "====================================="
+            echo "ABI: $ABI"
+            echo "Expected JNI: $EXPECTED_JNI"
+            echo "Expected Engine: $EXPECTED_ENGINE"
+            echo ""
+
+            if [ -f "$OUT/build-exit-code.txt" ]; then
+              echo "Build exit code: $(cat "$OUT/build-exit-code.txt")"
+            else
+              echo "Build exit code: NOT RECORDED"
+            fi
+
+            echo ""
+            echo "ACTUAL JNI COMMIT:"
+            if [ -d "$JNI_DIR/.git" ]; then
+              git -C "$JNI_DIR" rev-parse HEAD
+            else
+              echo "JNI checkout not found"
+            fi
+
+            echo ""
+            echo "ACTUAL ENGINE COMMIT:"
+            if [ -d "$JNI_DIR/vlc/.git" ]; then
+              git -C "$JNI_DIR/vlc" rev-parse HEAD
+            else
+              echo "Engine checkout not found"
+            fi
+
+            echo ""
+            echo "NATIVE LIBRARIES:"
+            if [ -d "$GITHUB_WORKSPACE/.dbg/$ABI" ]; then
+              find "$GITHUB_WORKSPACE/.dbg/$ABI" \
+                -maxdepth 1 -type f -name '*.so' -printf '%f\n'
+              mkdir -p "$OUT/native-libs"
+              cp "$GITHUB_WORKSPACE/.dbg/$ABI"/*.so "$OUT/native-libs/" 2>/dev/null
+            else
+              echo "Native output directory not found"
+            fi
+
+            echo ""
+            echo "AAR FILES:"
+            if [ -d "$AAR_DIR" ]; then
+              find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' -print
+              mkdir -p "$OUT/aar"
+              find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' \
+                -exec cp {} "$OUT/aar/" \;
+            else
+              echo "AAR output directory not found"
+            fi
+          } > "$OUT/BUILD-REPORT.txt"
+
+          cat "$OUT/BUILD-REPORT.txt"
+
+      - name: Verify build result and AAR ABI packaging
+        if: always()
+        shell: bash
+        run: |
+          set -e
+          OUT="verification-output/$ABI"
+          JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
+          AAR_DIR="$OUT/aar"
+
+          test "$(cat "$OUT/build-exit-code.txt")" = "0"
+
+          ACTUAL_JNI=$(git -C "$JNI_DIR" rev-parse HEAD)
+          ACTUAL_ENGINE=$(git -C "$JNI_DIR/vlc" rev-parse HEAD)
+
+          test "$ACTUAL_JNI" = "$EXPECTED_JNI"
+          test "$ACTUAL_ENGINE" = "$EXPECTED_ENGINE"
+
+          AAR=$(find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' | head -n 1)
+          test -n "$AAR"
+
+          unzip -Z1 "$AAR" > "$OUT/aar-contents.txt"
+          grep -E "^jni/$ABI/.*\.so$" "$OUT/aar-contents.txt"
+
+          echo "BUILD AND AAR ABI CHECK PASSED"
+
+      - name: Upload ARM64 verification artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Native-Build-arm64-v8a
+          path: verification-output/arm64-v8a/
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-armv7:
+    name: Build LibVLC - armeabi-v7a
+    runs-on: ubuntu-latest
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+    timeout-minutes: 360
+
+    env:
+      ABI: armeabi-v7a
+      ARCH: arm
+      EXPECTED_JNI: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      EXPECTED_ENGINE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+    steps:
+      - name: Checkout MY Player source
+        uses: actions/checkout@v4
+
+      - name: Prepare report directory
+        run: |
+          mkdir -p verification-output/$ABI
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Verify source build configuration
+        run: |
+          set -e
+          grep -q "$EXPECTED_JNI" buildsystem/compile.sh
+          echo "Expected JNI pin found in compile.sh"
+          echo "ABI: $ABI"
+          echo "Expected JNI: $EXPECTED_JNI"
+          echo "Expected Engine: $EXPECTED_ENGINE"
+
+      - name: Build official Android LibVLC
+        shell: bash
+        run: |
+          set +e
+          ./buildsystem/compile.sh -l -a "$ARCH" -t 2>&1 \
+            | tee "verification-output/$ABI/build.log"
+          STATUS=${PIPESTATUS[0]}
+          echo "$STATUS" > "verification-output/$ABI/build-exit-code.txt"
+          exit 0
+
+      - name: Inspect native build and AAR
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          OUT="verification-output/$ABI"
+          JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
+          AAR_DIR="$JNI_DIR/libvlc/build/outputs/aar"
+
+          {
+            echo "MY PLAYER ANDROID NATIVE BUILD REPORT"
+            echo "====================================="
+            echo "ABI: $ABI"
+            echo "Expected JNI: $EXPECTED_JNI"
+            echo "Expected Engine: $EXPECTED_ENGINE"
+            echo ""
+
+            if [ -f "$OUT/build-exit-code.txt" ]; then
+              echo "Build exit code: $(cat "$OUT/build-exit-code.txt")"
+            else
+              echo "Build exit code: NOT RECORDED"
+            fi
+
+            echo ""
+            echo "ACTUAL JNI COMMIT:"
+            if [ -d "$JNI_DIR/.git" ]; then
+              git -C "$JNI_DIR" rev-parse HEAD
+            else
+              echo "JNI checkout not found"
+            fi
+
+            echo ""
+            echo "ACTUAL ENGINE COMMIT:"
+            if [ -d "$JNI_DIR/vlc/.git" ]; then
+              git -C "$JNI_DIR/vlc" rev-parse HEAD
+            else
+              echo "Engine checkout not found"
+            fi
+
+            echo ""
+            echo "NATIVE LIBRARIES:"
+            if [ -d "$GITHUB_WORKSPACE/.dbg/$ABI" ]; then
+              find "$GITHUB_WORKSPACE/.dbg/$ABI" \
+                -maxdepth 1 -type f -name '*.so' -printf '%f\n'
+              mkdir -p "$OUT/native-libs"
+              cp "$GITHUB_WORKSPACE/.dbg/$ABI"/*.so "$OUT/native-libs/" 2>/dev/null
+            else
+              echo "Native output directory not found"
+            fi
+
+            echo ""
+            echo "AAR FILES:"
+            if [ -d "$AAR_DIR" ]; then
+              find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' -print
+              mkdir -p "$OUT/aar"
+              find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' \
+                -exec cp {} "$OUT/aar/" \;
+            else
+              echo "AAR output directory not found"
+            fi
+          } > "$OUT/BUILD-REPORT.txt"
+
+          cat "$OUT/BUILD-REPORT.txt"
+
+      - name: Verify build result and AAR ABI packaging
+        if: always()
+        shell: bash
+        run: |
+          set -e
+          OUT="verification-output/$ABI"
+          JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
+          AAR_DIR="$OUT/aar"
+
+          test "$(cat "$OUT/build-exit-code.txt")" = "0"
+
+          ACTUAL_JNI=$(git -C "$JNI_DIR" rev-parse HEAD)
+          ACTUAL_ENGINE=$(git -C "$JNI_DIR/vlc" rev-parse HEAD)
+
+          test "$ACTUAL_JNI" = "$EXPECTED_JNI"
+          test "$ACTUAL_ENGINE" = "$EXPECTED_ENGINE"
+
+          AAR=$(find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' | head -n 1)
+          test -n "$AAR"
+
+          unzip -Z1 "$AAR" > "$OUT/aar-contents.txt"
+          grep -E "^jni/$ABI/.*\.so$" "$OUT/aar-contents.txt"
+
+          echo "BUILD AND AAR ABI CHECK PASSED"
+
+      - name: Upload ARMv7 verification artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Native-Build-armeabi-v7a
+          path: verification-output/armeabi-v7a/
+          if-no-files-found: warn
+          retention-days: 14
