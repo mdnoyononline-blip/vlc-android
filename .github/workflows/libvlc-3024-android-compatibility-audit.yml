@@ -1,0 +1,484 @@
+name: Audit LibVLC 3.0.24 Android Compatibility
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - myplayer-source-pruning
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility-audit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout MY Player repository
+        uses: actions/checkout@v4
+
+      - name: Install audit tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl python3
+
+      - name: Initialize report
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/audit"
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo "MY PLAYER - LIBVLC 3.0.24 ANDROID COMPATIBILITY AUDIT"
+            echo "Date: $(date -u)"
+            echo "READ-ONLY AUDIT"
+            echo "No MY Player source files will be modified."
+            echo "No APK or AAR build will be performed."
+            echo ""
+          } > "$REPORT"
+
+      - name: Fetch official Android build script
+        run: |
+          set -e
+
+          curl -fL \
+            https://raw.githubusercontent.com/videolan/vlc-android/master/buildsystem/compile.sh \
+            -o /tmp/official-android-compile.sh
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo "========================================"
+            echo "1. OFFICIAL ANDROID JNI TESTED PIN"
+            echo "========================================"
+
+            grep -nE \
+              'LIBVLCJNI_TESTED_HASH|LIBVLCJNI_BRANCH' \
+              /tmp/official-android-compile.sh || true
+
+          } >> "$REPORT"
+
+      - name: Identify official JNI 3.x commit
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          import re
+          import sys
+
+          lines = open(
+              "/tmp/official-android-compile.sh",
+              encoding="utf-8"
+          ).readlines()
+
+          branch_pattern = re.compile(
+              r'LIBVLCJNI_BRANCH\s*=\s*["\']libvlcjni-3\.x["\']'
+          )
+
+          hash_pattern = re.compile(
+              r'LIBVLCJNI_TESTED_HASH\s*=\s*["\']?([0-9a-f]{40})'
+          )
+
+          found = None
+
+          for i, line in enumerate(lines):
+              if branch_pattern.search(line):
+                  for previous in reversed(lines[max(0, i-40):i+1]):
+                      match = hash_pattern.search(previous)
+                      if match:
+                          found = match.group(1)
+                          break
+                  if found:
+                      break
+
+          if not found:
+              print("Official 3.x JNI pin not found.")
+              sys.exit(1)
+
+          open("/tmp/official-jni-hash.txt", "w").write(found)
+          print("Official JNI pin:", found)
+          PY
+
+      - name: Fetch exact official LibVLCJNI
+        run: |
+          set -e
+
+          JNI_HASH="$(cat /tmp/official-jni-hash.txt)"
+
+          git clone \
+            --single-branch \
+            --branch libvlcjni-3.x \
+            https://code.videolan.org/videolan/libvlcjni.git \
+            /tmp/official-libvlcjni
+
+          cd /tmp/official-libvlcjni
+
+          git fetch origin "$JNI_HASH"
+          git checkout --detach "$JNI_HASH"
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "2. EXACT OFFICIAL JNI SOURCE"
+            echo "========================================"
+
+            echo "Expected JNI:"
+            echo "$JNI_HASH"
+
+            echo "Actual JNI:"
+            git rev-parse HEAD
+
+            echo ""
+            echo "JNI commit date:"
+            git show -s --format=%cI HEAD
+
+            echo ""
+            echo "JNI commit subject:"
+            git show -s --format=%s HEAD
+
+            echo ""
+            echo "JNI get-vlc.sh:"
+            echo "----------------------------------------"
+
+            if [ -f buildsystem/get-vlc.sh ]; then
+              cat buildsystem/get-vlc.sh
+            else
+              echo "ERROR: get-vlc.sh not found"
+            fi
+
+          } >> "$REPORT"
+
+      - name: Extract exact official VLC engine pin
+        run: |
+          set -e
+
+          python3 - <<'PY'
+          import re
+          import sys
+
+          path = "/tmp/official-libvlcjni/buildsystem/get-vlc.sh"
+
+          text = open(path, encoding="utf-8").read()
+
+          match = re.search(
+              r'^\s*VLC_TESTED_HASH\s*=\s*([0-9a-f]{40})',
+              text,
+              re.MULTILINE
+          )
+
+          branch = re.search(
+              r'^\s*VLC_BRANCH\s*=\s*([^\s#]+)',
+              text,
+              re.MULTILINE
+          )
+
+          if not match:
+              print("ERROR: VLC_TESTED_HASH not found.")
+              sys.exit(1)
+
+          engine_hash = match.group(1)
+          engine_branch = branch.group(1) if branch else "NOT_FOUND"
+
+          open("/tmp/official-engine-hash.txt", "w").write(engine_hash)
+          open("/tmp/official-engine-branch.txt", "w").write(engine_branch)
+
+          print("Official engine pin:", engine_hash)
+          print("Official engine branch:", engine_branch)
+          PY
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "3. OFFICIAL ENGINE PIN"
+            echo "========================================"
+            echo "Engine commit:"
+            cat /tmp/official-engine-hash.txt
+            echo ""
+            echo "Engine branch:"
+            cat /tmp/official-engine-branch.txt
+          } >> "$REPORT"
+
+      - name: Fetch official VLC 3.0.24 and compare history
+        run: |
+          set -e
+
+          ENGINE_HASH="$(cat /tmp/official-engine-hash.txt)"
+
+          git clone \
+            --filter=blob:none \
+            --no-checkout \
+            --branch 3.0.x \
+            https://code.videolan.org/videolan/vlc.git \
+            /tmp/official-vlc
+
+          cd /tmp/official-vlc
+
+          git fetch origin \
+            refs/tags/3.0.24:refs/tags/3.0.24
+
+          git fetch origin "$ENGINE_HASH"
+
+          TAG_COMMIT="$(git rev-parse '3.0.24^{commit}')"
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "4. ENGINE AND VLC 3.0.24 COMPARISON"
+            echo "========================================"
+
+            echo "Official VLC tag: 3.0.24"
+            echo "Official tag commit: $TAG_COMMIT"
+
+            echo ""
+            echo "Android tested engine commit:"
+            echo "$ENGINE_HASH"
+
+            echo ""
+            echo "Engine commit date:"
+            git show -s --format=%cI "$ENGINE_HASH"
+
+            echo ""
+            echo "3.0.24 tag date:"
+            git show -s --format=%cI "$TAG_COMMIT"
+
+            echo ""
+            echo "Engine commit subject:"
+            git show -s --format=%s "$ENGINE_HASH"
+
+            echo ""
+            echo "Tag commit subject:"
+            git show -s --format=%s "$TAG_COMMIT"
+
+            echo ""
+            echo "Commit relationship:"
+
+            if git merge-base --is-ancestor "$ENGINE_HASH" "$TAG_COMMIT"; then
+              echo "RESULT: ENGINE PIN IS AN ANCESTOR OF VLC 3.0.24"
+            elif git merge-base --is-ancestor "$TAG_COMMIT" "$ENGINE_HASH"; then
+              echo "RESULT: ENGINE PIN IS NEWER THAN VLC 3.0.24 TAG"
+            else
+              echo "RESULT: ENGINE PIN AND TAG ARE NOT IN A DIRECT ANCESTRY RELATIONSHIP"
+            fi
+
+            echo ""
+            echo "Divergence count (engine...tag):"
+            git rev-list --left-right --count "$ENGINE_HASH...$TAG_COMMIT" || true
+
+          } >> "$REPORT"
+
+      - name: Inspect official 3.0.24 contrib information
+        run: |
+          set -e
+
+          cd /tmp/official-vlc
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "5. VLC 3.0.24 CONTRIB INFORMATION"
+            echo "========================================"
+
+            echo "Contrib SHA script:"
+            if [ -f extras/ci/get-contrib-sha.sh ]; then
+              cat extras/ci/get-contrib-sha.sh
+            else
+              echo "get-contrib-sha.sh NOT FOUND"
+            fi
+
+            echo ""
+            echo "Android contrib references:"
+            grep -RInE \
+              'android-arm|android-aarch64|android-arm64|CONTRIB_SHA' \
+              extras/ci contrib 2>/dev/null | head -200 || true
+
+          } >> "$REPORT"
+
+      - name: Test official JNI patches against VLC 3.0.24
+        run: |
+          set -e
+
+          PATCH_DIR="/tmp/official-libvlcjni/libvlc/patches"
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "6. ANDROID JNI PATCH COMPATIBILITY"
+            echo "========================================"
+
+            echo "Patch directory:"
+            echo "$PATCH_DIR"
+
+            echo ""
+            echo "Patch files:"
+            find "$PATCH_DIR" -maxdepth 1 -type f -name '*.patch' -print | sort || true
+
+          } >> "$REPORT"
+
+          PATCH_COUNT="$(find "$PATCH_DIR" -maxdepth 1 -type f -name '*.patch' | wc -l)"
+
+          {
+            echo ""
+            echo "Patch count: $PATCH_COUNT"
+          } >> "$REPORT"
+
+          if [ "$PATCH_COUNT" -eq 0 ]; then
+            echo "PATCH TEST: NOT RUN - no patch files found." >> "$REPORT"
+            exit 0
+          fi
+
+          cd /tmp/official-vlc
+          git checkout --detach '3.0.24^{commit}'
+
+          set +e
+
+          git \
+            -c user.name="MY Player Audit" \
+            -c user.email="audit@example.invalid" \
+            am --message-id "$PATCH_DIR"/*.patch \
+            >> "$REPORT" 2>&1
+
+          PATCH_STATUS=$?
+
+          set -e
+
+          if [ "$PATCH_STATUS" -eq 0 ]; then
+            {
+              echo ""
+              echo "PATCH TEST RESULT: ALL JNI PATCHES APPLIED SUCCESSFULLY."
+              echo "Temporary test tree only."
+            } >> "$REPORT"
+          else
+            git am --abort || true
+
+            {
+              echo ""
+              echo "PATCH TEST RESULT: PATCH APPLICATION FAILED."
+              echo "This requires manual compatibility investigation."
+              echo "No MY Player source was changed."
+            } >> "$REPORT"
+          fi
+
+          echo "$PATCH_STATUS" > /tmp/patch-test-status.txt
+
+      - name: Inspect Android codec and network build flags
+        run: |
+          set -e
+
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          cd /tmp/official-libvlcjni
+
+          {
+            echo ""
+            echo "========================================"
+            echo "7. ANDROID BUILD FLAGS"
+            echo "========================================"
+
+            echo "Relevant codec and network flags:"
+            grep -nE \
+              'enable-avcodec|disable-avcodec|enable-avformat|disable-avformat|enable-matroska|disable-matroska|enable-vpx|disable-vpx|enable-a52|disable-a52|enable-dca|disable-dca|enable-srt|disable-srt|enable-live555|disable-live555|enable-smb2|disable-smb2|enable-nfs|disable-nfs|enable-upnp|disable-upnp|enable-bluray|disable-bluray|enable-dvdread|disable-dvdread' \
+              buildsystem/compile-libvlc.sh || true
+
+            echo ""
+            echo "Android ABI configuration:"
+            grep -nE \
+              'arm64-v8a|armeabi-v7a|ANDROID_ABI' \
+              buildsystem/compile-libvlc.sh | head -100 || true
+
+          } >> "$REPORT"
+
+      - name: Record required MY Player compatibility
+        run: |
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "8. REQUIRED MY PLAYER FEATURES"
+            echo "========================================"
+
+            echo "VIDEO:"
+            echo "H.264 / AVC"
+            echo "H.265 / HEVC Main and Main10"
+            echo "AV1"
+            echo "VP9"
+
+            echo ""
+            echo "AUDIO:"
+            echo "AC3"
+            echo "E-AC-3"
+            echo "DTS"
+            echo "TrueHD"
+            echo "AAC"
+            echo "MP3"
+
+            echo ""
+            echo "CONTAINERS:"
+            echo "MKV"
+            echo "MP4"
+            echo "WebM"
+
+            echo ""
+            echo "NETWORK:"
+            echo "RTSP, RTMP, SRT, MMS"
+            echo "HTTP, HTTPS, UDP, RTP"
+            echo "FTP, FTPS, SFTP"
+            echo "SMB, SMB2, NFS"
+            echo "HLS, DASH, UPnP, DLNA"
+
+            echo ""
+            echo "MANDATORY SAFETY RULE:"
+            echo "If uncertain, KEEP the module and dependency."
+            echo "Do not change network build configuration."
+            echo "Playback compatibility has priority over APK size."
+
+          } >> "$REPORT"
+
+      - name: Finalize compatibility report
+        if: always()
+        run: |
+          REPORT="$GITHUB_WORKSPACE/audit/libvlc-3024-android-compatibility.txt"
+
+          {
+            echo ""
+            echo "========================================"
+            echo "9. AUDIT LIMITATIONS AND STATUS"
+            echo "========================================"
+
+            echo "This audit does not perform an Android build."
+            echo "Patch application is tested in a temporary VLC checkout."
+            echo "Build flag presence does not prove final APK inclusion."
+            echo "Contrib references do not prove binary compatibility."
+
+            echo ""
+            echo "No MY Player VLC source pins were changed."
+            echo "No codec or network module was removed."
+            echo "No Android build flags were modified."
+            echo "No APK or AAR was built."
+
+            echo ""
+            echo "END OF AUDIT"
+
+          } >> "$REPORT"
+
+          echo "Report:"
+          cat "$REPORT"
+
+      - name: Upload compatibility audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: libvlc-3024-android-compatibility
+          path: audit/libvlc-3024-android-compatibility.txt
+          if-no-files-found: warn
+          retention-days: 14
+          
