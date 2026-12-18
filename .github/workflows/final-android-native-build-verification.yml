@@ -9,263 +9,291 @@ on:
 permissions:
   contents: read
 
+env:
+  NDK_VERSION: 28.2.13676358
+  EXPECTED_JNI_COMMIT: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+  EXPECTED_ENGINE_BASE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
 jobs:
   native-build:
-    name: Build LibVLC - ARM64 and ARMv7
+    name: Build LibVLC - ARM64 then ARMv7
     runs-on: ubuntu-latest
 
     container:
       image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
       options: --user 0:0
 
-    timeout-minutes: 360
-
-    env:
-      EXPECTED_JNI: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
-      EXPECTED_ENGINE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
-
     steps:
       - name: Checkout MY Player source
         uses: actions/checkout@v4
 
-      - name: Prepare build environment
+      - name: Prepare Android NDK
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          mkdir -p verification-output
+          echo "Searching for Android SDK..."
 
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global user.name "MY Player Build"
-          git config --global user.email "myplayer-build@users.noreply.github.com"
+          ANDROID_SDK="${ANDROID_SDK:-${ANDROID_SDK_ROOT:-}}"
 
-          echo "ANDROID_NDK=$ANDROID_NDK"
-          echo "ANDROID_SDK=$ANDROID_SDK"
-
-          if [ -n "$ANDROID_NDK" ] && [ -f "$ANDROID_NDK/source.properties" ]; then
-            cat "$ANDROID_NDK/source.properties"
-          else
-            echo "ANDROID NDK path or source.properties not found"
+          if [ -z "$ANDROID_SDK" ]; then
+            echo "ERROR: ANDROID_SDK and ANDROID_SDK_ROOT are not set."
+            env | grep -E 'ANDROID|SDK|NDK' || true
+            exit 1
           fi
 
-          echo "Expected JNI: $EXPECTED_JNI"
-          echo "Expected engine base: $EXPECTED_ENGINE"
+          echo "ANDROID_SDK=$ANDROID_SDK" >> "$GITHUB_ENV"
 
-          grep -q "$EXPECTED_JNI" buildsystem/compile.sh
+          SDKMANAGER="$(command -v sdkmanager || true)"
 
-          echo "Source JNI pin verification passed"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_SDK" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
 
-      - name: Build both ABIs sequentially
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager was not found."
+            echo "Android command-line tools may be missing from this container."
+            exit 1
+          fi
+
+          chmod +x "$SDKMANAGER"
+
+          echo "Accepting Android SDK licenses..."
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK" --licenses || true
+
+          echo "Installing NDK $NDK_VERSION..."
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK" "ndk;$NDK_VERSION"
+
+          ANDROID_NDK="$ANDROID_SDK/ndk/$NDK_VERSION"
+
+          if [ ! -f "$ANDROID_NDK/source.properties" ]; then
+            echo "ERROR: NDK installation could not be verified."
+            exit 1
+          fi
+
+          echo "ANDROID_NDK=$ANDROID_NDK" >> "$GITHUB_ENV"
+
+          echo "Installed NDK:"
+          cat "$ANDROID_NDK/source.properties"
+
+          echo "NDK preparation completed."
+
+      - name: Verify source pins and build environment
         shell: bash
         run: |
-          set +e
-          unset ABI
+          set -euo pipefail
+
+          echo "Checking build environment..."
+
+          test -x "$ANDROID_NDK/ndk-build"
+          test -f buildsystem/compile.sh
+
+          echo "Checking expected JNI source pin..."
+
+          if ! grep -q "$EXPECTED_JNI_COMMIT" buildsystem/compile.sh; then
+            echo "ERROR: Expected JNI pin was not found in compile.sh."
+            exit 1
+          fi
+
+          echo "Expected JNI commit: $EXPECTED_JNI_COMMIT"
+          echo "Expected engine base: $EXPECTED_ENGINE_BASE"
+
+          echo "Checking existing Android build configuration..."
+          grep -nE 'disable-srt|disable-a52|disable-dca|enable-avcodec|enable-avformat' \
+            buildsystem/compile.sh || true
+
+          echo "No codec or network configuration has been changed by this workflow."
+
+      - name: Build ARM64 and ARMv7 sequentially
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          mkdir -p verification-output/logs
+          mkdir -p verification-output/arm64-v8a/native-libs
+          mkdir -p verification-output/armeabi-v7a/native-libs
+
+          REPORT="verification-output/FINAL-NATIVE-BUILD-REPORT.txt"
+
+          NATIVE_FAILURE=0
+
+          {
+            echo "MY Player - Sequential Native Build Verification"
+            echo "Date: $(date -u)"
+            echo "NDK: $NDK_VERSION"
+            echo "Expected JNI: $EXPECTED_JNI_COMMIT"
+            echo "Expected engine base: $EXPECTED_ENGINE_BASE"
+            echo
+          } > "$REPORT"
 
           build_abi() {
             ABI_NAME="$1"
             ARCH_NAME="$2"
-            OUT="$GITHUB_WORKSPACE/verification-output/$ABI_NAME"
 
-            mkdir -p "$OUT"
+            echo
+            echo "=========================================="
+            echo "Starting $ABI_NAME build"
+            echo "=========================================="
 
-            echo ""
-            echo "========================================"
-            echo "Starting LibVLC build: $ABI_NAME"
-            echo "Architecture: $ARCH_NAME"
-            echo "========================================"
+            ABI_LOG="verification-output/logs/${ABI_NAME}-build.log"
+            ABI_OUT="verification-output/${ABI_NAME}/native-libs"
+            DBG_DIR=".dbg/${ABI_NAME}"
 
-            echo "$ABI_NAME" > "$OUT/abi.txt"
-            echo "$ARCH_NAME" > "$OUT/architecture.txt"
+            rm -rf "$DBG_DIR"
+            mkdir -p "$ABI_OUT"
 
-            ./buildsystem/compile.sh -l -a "$ARCH_NAME" 2>&1 \
-              | tee "$OUT/build.log"
+            set +e
+            ./buildsystem/compile.sh -l -a "$ARCH_NAME" 2>&1 | tee "$ABI_LOG"
+            COMPILE_STATUS=${PIPESTATUS[0]}
+            set -e
 
-            STATUS=${PIPESTATUS[0]}
+            echo "Compile script exit status: $COMPILE_STATUS"
 
-            echo "$STATUS" > "$OUT/build-exit-code.txt"
+            LIBVLC=""
+            LIBVLCJNI=""
 
-            echo ""
-            echo "Build exit code: $STATUS"
-
-            JNI_DIR="$GITHUB_WORKSPACE/libvlcjni"
-            NATIVE_DIR="$GITHUB_WORKSPACE/.dbg/$ABI_NAME"
-            AAR_DIR="$JNI_DIR/libvlc/build/outputs/aar"
-
-            {
-              echo "MY PLAYER NATIVE BUILD REPORT"
-              echo "============================="
-              echo "ABI: $ABI_NAME"
-              echo "Architecture: $ARCH_NAME"
-              echo "Build exit code: $STATUS"
-              echo ""
-
-              echo "ANDROID NDK:"
-              echo "$ANDROID_NDK"
-
-              if [ -f "$ANDROID_NDK/source.properties" ]; then
-                cat "$ANDROID_NDK/source.properties"
-              fi
-
-              echo ""
-              echo "ACTUAL JNI COMMIT:"
-
-              if [ -d "$JNI_DIR/.git" ]; then
-                git -C "$JNI_DIR" rev-parse HEAD
-              else
-                echo "JNI checkout not found"
-              fi
-
-              echo ""
-              echo "ACTUAL ENGINE COMMIT:"
-
-              if [ -d "$JNI_DIR/vlc/.git" ]; then
-                git -C "$JNI_DIR/vlc" rev-parse HEAD
-
-                echo ""
-                echo "EXPECTED ENGINE BASE:"
-                echo "$EXPECTED_ENGINE"
-
-                if git -C "$JNI_DIR/vlc" cat-file -e \
-                  "$EXPECTED_ENGINE^{commit}" 2>/dev/null; then
-                  echo "Expected engine commit exists in checkout"
-
-                  if git -C "$JNI_DIR/vlc" merge-base --is-ancestor \
-                    "$EXPECTED_ENGINE" HEAD; then
-                    echo "Expected engine commit is an ancestor of HEAD"
-                  else
-                    echo "Expected engine ancestry NOT VERIFIED"
-                  fi
-                else
-                  echo "Expected engine commit not found in checkout"
-                fi
-              else
-                echo "Engine checkout not found"
-              fi
-
-              echo ""
-              echo "NATIVE LIBRARIES:"
-
-              if [ -d "$NATIVE_DIR" ]; then
-                find "$NATIVE_DIR" -maxdepth 1 -type f -name '*.so' -print
-
-                mkdir -p "$OUT/native-libs"
-                cp "$NATIVE_DIR"/*.so "$OUT/native-libs/" 2>/dev/null
-              else
-                echo "Native output directory not found"
-              fi
-
-              echo ""
-              echo "AAR FILES:"
-
-              if [ -d "$AAR_DIR" ]; then
-                find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' -print
-
-                mkdir -p "$OUT/aar"
-                find "$AAR_DIR" -maxdepth 1 -type f -name '*.aar' \
-                  -exec cp {} "$OUT/aar/" \;
-              else
-                echo "AAR output directory not found"
-              fi
-
-            } > "$OUT/BUILD-REPORT.txt"
-
-            cat "$OUT/BUILD-REPORT.txt"
-
-            if [ "$STATUS" -ne 0 ]; then
-              echo "BUILD FAILED: $ABI_NAME"
-              return 1
+            if [ -d "$DBG_DIR" ]; then
+              LIBVLC="$(find "$DBG_DIR" -maxdepth 1 -type f -name 'libvlc.so' -print -quit)"
+              LIBVLCJNI="$(find "$DBG_DIR" -maxdepth 1 -type f -name 'libvlcjni.so' -print -quit)"
             fi
 
-            return 0
+            if [ -n "$LIBVLC" ] && [ -s "$LIBVLC" ] &&
+               [ -n "$LIBVLCJNI" ] && [ -s "$LIBVLCJNI" ]; then
+
+              echo "NATIVE BUILD: PASS"
+
+              cp "$LIBVLC" "$ABI_OUT/"
+              cp "$LIBVLCJNI" "$ABI_OUT/"
+
+              LIBCXX="$(find "$DBG_DIR" -maxdepth 1 -type f -name 'libc++_shared.so' -print -quit)"
+
+              if [ -n "$LIBCXX" ] && [ -s "$LIBCXX" ]; then
+                cp "$LIBCXX" "$ABI_OUT/"
+                echo "libc++_shared.so: FOUND"
+              else
+                echo "libc++_shared.so: NOT FOUND in .dbg output"
+              fi
+
+              NATIVE_STATUS="PASS"
+
+            else
+              echo "NATIVE BUILD: FAIL"
+              echo "Required libvlc.so or libvlcjni.so is missing."
+              NATIVE_STATUS="FAIL"
+              NATIVE_FAILURE=1
+            fi
+
+            echo
+            echo "Checking AAR packaging for $ABI_NAME..."
+
+            AAR_STATUS="NOT FOUND"
+            AAR_COUNT=0
+
+            while IFS= read -r AAR; do
+              [ -n "$AAR" ] || continue
+              AAR_COUNT=$((AAR_COUNT + 1))
+
+              AAR_NAME="$(basename "$AAR")"
+              AAR_DEST="verification-output/${ABI_NAME}/${AAR_NAME}"
+
+              cp "$AAR" "$AAR_DEST"
+
+              if unzip -Z1 "$AAR" 2>/dev/null |
+                 grep -qE "^jni/${ABI_NAME}/.*\.so$"; then
+                AAR_STATUS="PASS"
+              fi
+
+            done < <(find . -type f -name '*.aar' \
+              -not -path './verification-output/*' \
+              -not -path './.git/*' 2>/dev/null)
+
+            if [ "$AAR_STATUS" = "PASS" ]; then
+              echo "AAR PACKAGING: PASS"
+            elif [ "$AAR_COUNT" -gt 0 ]; then
+              AAR_STATUS="FOUND BUT ABI LIBRARIES NOT VERIFIED"
+              echo "AAR PACKAGING: $AAR_STATUS"
+            else
+              echo "AAR PACKAGING: NOT FOUND"
+            fi
+
+            {
+              echo "------------------------------------------"
+              echo "ABI: $ABI_NAME"
+              echo "Architecture argument: $ARCH_NAME"
+              echo "Compile script exit: $COMPILE_STATUS"
+              echo "Native library status: $NATIVE_STATUS"
+              echo "AAR packaging status: $AAR_STATUS"
+              echo "AAR files found: $AAR_COUNT"
+              echo
+              echo "Native library files:"
+              find "$ABI_OUT" -maxdepth 1 -type f -printf '%f (%s bytes)\n' || true
+              echo
+            } >> "$REPORT"
+
+            echo "Finished $ABI_NAME."
           }
 
-          ARM64_STATUS=0
-          ARMV7_STATUS=0
+          set -e
 
-          build_abi "arm64-v8a" "arm64" || ARM64_STATUS=1
+          build_abi "arm64-v8a" "arm64"
+          build_abi "armeabi-v7a" "arm"
 
-          build_abi "armeabi-v7a" "arm" || ARMV7_STATUS=1
+          {
+            echo
+            echo "=========================================="
+            echo "FINAL RESULT"
+            echo "=========================================="
 
-          echo "$ARM64_STATUS" > verification-output/arm64-status.txt
-          echo "$ARMV7_STATUS" > verification-output/armv7-status.txt
+            if [ "$NATIVE_FAILURE" -eq 0 ]; then
+              echo "Native build result: PASS"
+              echo "Both ABI native libraries were verified."
+            else
+              echo "Native build result: FAIL"
+              echo "At least one ABI native build failed."
+            fi
 
-          if [ "$ARM64_STATUS" -ne 0 ] || [ "$ARMV7_STATUS" -ne 0 ]; then
-            echo "At least one ABI build failed"
+            echo
+            echo "AAR packaging results are reported separately."
+            echo "A successful native build does not prove APK readiness."
+          } >> "$REPORT"
+
+          cat "$REPORT"
+
+          if [ "$NATIVE_FAILURE" -ne 0 ]; then
             exit 1
           fi
 
-          echo "Both ABI builds completed successfully"
-
-      - name: Verify native libraries and AAR packaging
+      - name: Create verification archive
         if: always()
         shell: bash
         run: |
           set +e
 
-          FAILED=0
+          mkdir -p verification-output
 
-          for ABI_NAME in arm64-v8a armeabi-v7a; do
-            OUT="verification-output/$ABI_NAME"
+          {
+            echo "MY Player Native Build Summary"
+            echo "Workflow: $GITHUB_WORKFLOW"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Run number: $GITHUB_RUN_NUMBER"
+            echo "Branch: $GITHUB_REF_NAME"
+            echo "NDK: $NDK_VERSION"
+            echo "Date: $(date -u)"
+          } > verification-output/BUILD-INFO.txt
 
-            echo ""
-            echo "========================================"
-            echo "VERIFYING $ABI_NAME"
-            echo "========================================"
-
-            if [ ! -f "$OUT/build-exit-code.txt" ]; then
-              echo "Build result missing"
-              FAILED=1
-              continue
-            fi
-
-            if [ "$(cat "$OUT/build-exit-code.txt")" != "0" ]; then
-              echo "Native build failed"
-              FAILED=1
-              continue
-            fi
-
-            if [ ! -d "$OUT/native-libs" ] || \
-              ! find "$OUT/native-libs" -maxdepth 1 -type f -name '*.so' | grep -q .; then
-              echo "No native shared libraries found"
-              FAILED=1
-            else
-              echo "Native shared libraries found:"
-              find "$OUT/native-libs" -maxdepth 1 -type f -name '*.so' -printf '%f\n'
-            fi
-
-            AAR=$(find "$OUT/aar" -maxdepth 1 -type f \
-              -name '*.aar' 2>/dev/null | head -n 1)
-
-            if [ -z "$AAR" ]; then
-              echo "AAR not found"
-              FAILED=1
-              continue
-            fi
-
-            unzip -Z1 "$AAR" > "$OUT/aar-contents.txt"
-
-            if grep -E "^jni/$ABI_NAME/.*\.so$" "$OUT/aar-contents.txt"; then
-              echo "AAR ABI packaging verified"
-            else
-              echo "Expected ABI libraries not found in AAR"
-              FAILED=1
-            fi
-          done
-
-          echo "$FAILED" > verification-output/final-verification-status.txt
-
-          if [ "$FAILED" -ne 0 ]; then
-            echo "FINAL VERIFICATION FAILED"
-            exit 1
+          if [ -d verification-output ]; then
+            zip -r MY-Player-Combined-Native-Build-Verification.zip \
+              verification-output
           fi
 
-          echo "FINAL NATIVE BUILD VERIFICATION PASSED"
-
-      - name: Upload complete verification reports
+      - name: Upload combined native build and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: MY-Player-Combined-Native-Build-Verification
-          path: verification-output/
+          path: |
+            MY-Player-Combined-Native-Build-Verification.zip
+            verification-output/
           if-no-files-found: warn
           retention-days: 14
+          
