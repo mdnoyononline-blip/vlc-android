@@ -25,27 +25,63 @@ jobs:
       NDK_VERSION: 21.4.7075529
 
     steps:
-      - name: Checkout MY Player source
+      - name: Checkout complete source and Git history
         uses: actions/checkout@v4
         with:
           ref: myplayer-source-pruning
+          fetch-depth: 0
+          fetch-tags: true
 
-      - name: Prepare build environment
+      - name: Fix Git safe directory and identity
         shell: bash
         run: |
           set -e
 
-          echo "Checking NDK..."
-          test -f "$ANDROID_NDK/ndk-build"
-          "$ANDROID_NDK/ndk-build" --version
-
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@users.noreply.github.com"
 
-          mkdir -p build-report
+          echo "=== Git directory ==="
+          git rev-parse --show-toplevel
 
-          echo "ARMv7 build environment ready." \
-            | tee build-report/environment.txt
+          echo "=== Git commit ==="
+          git rev-parse --short HEAD
+
+          echo "=== Git status ==="
+          git status --short --branch
+
+          echo "=== Git tags ==="
+          git tag --list | tail -20
+
+          mkdir -p build-report
+          echo "Git preflight successful." \
+            | tee build-report/git-preflight.txt
+
+      - name: Verify Git command used by Gradle
+        shell: bash
+        run: |
+          set -e
+
+          BUILD_REVISION="$(git rev-parse --short HEAD)"
+
+          if [ -z "$BUILD_REVISION" ]; then
+            echo "Git revision is empty."
+            exit 1
+          fi
+
+          echo "Gradle buildRevision: $BUILD_REVISION" \
+            | tee -a build-report/git-preflight.txt
+
+      - name: Verify ARMv7 NDK
+        shell: bash
+        run: |
+          set -e
+
+          test -f "$ANDROID_NDK/ndk-build"
+          "$ANDROID_NDK/ndk-build" --version
+
+          echo "ARMv7 NDK verification successful." \
+            | tee build-report/ndk-verification.txt
 
       - name: Clean previous build
         shell: bash
@@ -84,12 +120,14 @@ jobs:
           FOUND=0
 
           for LIB in libvlc.so libvlcjni.so libc++_shared.so; do
-            FILE="$(find .dbg/armeabi-v7a -name "$LIB" -type f -print -quit 2>/dev/null)"
+            FILE="$(find .dbg/armeabi-v7a -name "$LIB" \
+              -type f -print -quit 2>/dev/null || true)"
 
             if [ -n "$FILE" ]; then
               echo "FOUND: $FILE" \
                 | tee -a build-report/native-verification.txt
-              ls -lh "$FILE" >> build-report/native-verification.txt
+              ls -lh "$FILE" \
+                >> build-report/native-verification.txt
               FOUND=$((FOUND + 1))
             else
               echo "MISSING: $LIB" \
@@ -103,57 +141,49 @@ jobs:
             -exec ls -lh {} \; \
             >> build-report/native-verification.txt 2>/dev/null || true
 
-      - name: Inspect AAR packaging files
+      - name: Inspect AAR and Gradle outputs
         if: always()
         shell: bash
         run: |
           mkdir -p build-report
 
           {
-            echo "=== JNI project ==="
+            echo "=== AAR files ==="
+            find . -type f -name "*.aar" \
+              -not -path "./.git/*" -print
 
+            echo "=== Gradle build directories ==="
+            find . -type d -path "*/build/outputs/aar" -print
+
+            echo "=== JNI project ==="
             if [ -d libvlcjni ]; then
               git -C libvlcjni rev-parse HEAD || true
-
-              echo "=== Gradle files ==="
-
               find libvlcjni -maxdepth 5 -type f \
                 \( -name "build.gradle" \
                 -o -name "build.gradle.kts" \
-                -o -name "settings.gradle" \
-                -o -name "settings.gradle.kts" \
                 -o -name "publish.gradle" \
                 -o -name "publish.gradle.kts" \) -print
-
-              echo "=== AAR outputs ==="
-
-              find libvlcjni -type f -name "*.aar" -print
-            else
-              echo "JNI checkout not found."
             fi
           } 2>&1 | tee build-report/aar-diagnostics.txt
 
-      - name: Collect all available outputs
+      - name: Collect build results
         if: always()
         shell: bash
         run: |
           mkdir -p build-report
 
-          echo "Native build exit: ${{ steps.native.outputs.exit_code }}" \
-            >> build-report/final-status.txt
+          {
+            echo "Native exit code: ${{ steps.native.outputs.exit_code }}"
+            echo "Verified native libraries: ${{ steps.verify.outputs.found_count }}"
+            echo "Branch: $(git branch --show-current)"
+            echo "Commit: $(git rev-parse --short HEAD)"
+          } > build-report/final-status.txt
 
-          echo "Verified native libraries: ${{ steps.verify.outputs.found_count }}" \
-            >> build-report/final-status.txt
-
-          find .dbg/armeabi-v7a -type f -name "*.so" \
-            -exec ls -lh {} \; \
-            >> build-report/final-status.txt 2>/dev/null || true
-
-      - name: Upload ARMv7 diagnostics and libraries
+      - name: Upload ARMv7 build artifacts and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MY-Player-ARMv7-Build-Diagnostics
+          name: MY-Player-ARMv7-Build-Results
           path: |
             build-report/
             .dbg/armeabi-v7a/
@@ -161,15 +191,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Verify final native build
+      - name: Final verification
         if: always()
         shell: bash
         run: |
           FOUND="${{ steps.verify.outputs.found_count }}"
 
           if [ "$FOUND" != "3" ]; then
-            echo "ARMv7 native library verification failed."
+            echo "ARMv7 native verification failed."
             exit 1
           fi
 
-          echo "All three ARMv7 native libraries verified."
+          echo "ARMv7 native libraries verified successfully."
