@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   armv7-build:
-    name: Build LibVLC ARMv7
+    name: Build and Verify LibVLC ARMv7 AAR
     runs-on: ubuntu-latest
 
     container:
@@ -22,14 +22,14 @@ jobs:
       NDK_VERSION: 21.4.7075529
 
     steps:
-      - name: Checkout complete source and Git history
+      - name: Checkout source
         uses: actions/checkout@v4
         with:
           ref: myplayer-source-pruning
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Fix Git safe directory and identity
+      - name: Git and NDK preflight
         shell: bash
         run: |
           set -e
@@ -38,47 +38,17 @@ jobs:
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@users.noreply.github.com"
 
-          echo "=== Git directory ==="
-          git rev-parse --show-toplevel
-
-          echo "=== Git commit ==="
-          git rev-parse --short HEAD
-
-          echo "=== Git status ==="
-          git status --short --branch
-
-          echo "=== Git tags ==="
-          git tag --list | tail -20
-
           mkdir -p build-report
-          echo "Git preflight successful." \
-            | tee build-report/git-preflight.txt
 
-      - name: Verify Git command used by Gradle
-        shell: bash
-        run: |
-          set -e
+          echo "Branch: $(git branch --show-current)" \
+            | tee build-report/preflight.txt
 
-          BUILD_REVISION="$(git rev-parse --short HEAD)"
-
-          if [ -z "$BUILD_REVISION" ]; then
-            echo "Git revision is empty."
-            exit 1
-          fi
-
-          echo "Gradle buildRevision: $BUILD_REVISION" \
-            | tee -a build-report/git-preflight.txt
-
-      - name: Verify ARMv7 NDK
-        shell: bash
-        run: |
-          set -e
+          echo "Commit: $(git rev-parse HEAD)" \
+            | tee -a build-report/preflight.txt
 
           test -f "$ANDROID_NDK/ndk-build"
-          "$ANDROID_NDK/ndk-build" --version
-
-          echo "ARMv7 NDK verification successful." \
-            | tee build-report/ndk-verification.txt
+          "$ANDROID_NDK/ndk-build" --version \
+            | tee -a build-report/preflight.txt
 
       - name: Clean previous build
         shell: bash
@@ -87,12 +57,13 @@ jobs:
           rm -rf .dbg/armeabi-v7a
           rm -rf .dbg/arm
 
-      - name: Build LibVLC ARMv7
+      - name: Build LibVLC ARMv7 and AAR
         id: native
         shell: bash
         continue-on-error: true
         run: |
           set +e
+          set -o pipefail
 
           chmod +x buildsystem/compile.sh
 
@@ -102,6 +73,7 @@ jobs:
           STATUS=${PIPESTATUS[0]}
 
           echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
+
           echo "Native build exit code: $STATUS" \
             | tee build-report/native-status.txt
 
@@ -117,14 +89,16 @@ jobs:
           FOUND=0
 
           for LIB in libvlc.so libvlcjni.so libc++_shared.so; do
-            FILE="$(find .dbg/armeabi-v7a -name "$LIB" \
-              -type f -print -quit 2>/dev/null || true)"
+            FILE="$(find .dbg/armeabi-v7a \
+              -type f -name "$LIB" -print -quit 2>/dev/null || true)"
 
             if [ -n "$FILE" ]; then
               echo "FOUND: $FILE" \
                 | tee -a build-report/native-verification.txt
+
               ls -lh "$FILE" \
                 >> build-report/native-verification.txt
+
               FOUND=$((FOUND + 1))
             else
               echo "MISSING: $LIB" \
@@ -134,36 +108,61 @@ jobs:
 
           echo "found_count=$FOUND" >> "$GITHUB_OUTPUT"
 
-          find .dbg/armeabi-v7a -type f -name "*.so" \
-            -exec ls -lh {} \; \
-            >> build-report/native-verification.txt 2>/dev/null || true
-
-      - name: Inspect AAR and Gradle outputs
+      - name: Inspect and verify AAR
+        id: aar
         if: always()
         shell: bash
         run: |
           mkdir -p build-report
 
-          {
-            echo "=== AAR files ==="
-            find . -type f -name "*.aar" \
-              -not -path "./.git/*" -print
+          AAR="$(find libvlcjni/libvlc/build/outputs/aar \
+            -type f -name "*.aar" -size +0c \
+            -print -quit 2>/dev/null || true)"
 
-            echo "=== Gradle build directories ==="
-            find . -type d -path "*/build/outputs/aar" -print
+          if [ -z "$AAR" ]; then
+            echo "aar_found=false" >> "$GITHUB_OUTPUT"
+            echo "AAR NOT FOUND" \
+              | tee build-report/aar-verification.txt
+            exit 0
+          fi
 
-            echo "=== JNI project ==="
-            if [ -d libvlcjni ]; then
-              git -C libvlcjni rev-parse HEAD || true
-              find libvlcjni -maxdepth 5 -type f \
-                \( -name "build.gradle" \
-                -o -name "build.gradle.kts" \
-                -o -name "publish.gradle" \
-                -o -name "publish.gradle.kts" \) -print
-            fi
-          } 2>&1 | tee build-report/aar-diagnostics.txt
+          echo "aar_found=true" >> "$GITHUB_OUTPUT"
+          echo "aar_path=$AAR" >> "$GITHUB_OUTPUT"
 
-      - name: Collect build results
+          echo "AAR FOUND: $AAR" \
+            | tee build-report/aar-verification.txt
+
+          ls -lh "$AAR" \
+            | tee -a build-report/aar-verification.txt
+
+          unzip -t "$AAR" \
+            | tee build-report/aar-integrity.txt
+
+          unzip -l "$AAR" \
+            | tee build-report/aar-contents.txt
+
+          if unzip -l "$AAR" | grep -E \
+            'jni/armeabi-v7a/libvlc\.so$' >/dev/null; then
+            echo "AAR_LIBVLC=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AAR_LIBVLC=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if unzip -l "$AAR" | grep -E \
+            'jni/armeabi-v7a/libvlcjni\.so$' >/dev/null; then
+            echo "AAR_JNI=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AAR_JNI=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if unzip -l "$AAR" | grep -E \
+            'jni/armeabi-v7a/libc\+\+_shared\.so$' >/dev/null; then
+            echo "AAR_CPP=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AAR_CPP=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Collect build report
         if: always()
         shell: bash
         run: |
@@ -171,16 +170,20 @@ jobs:
 
           {
             echo "Native exit code: ${{ steps.native.outputs.exit_code }}"
-            echo "Verified native libraries: ${{ steps.verify.outputs.found_count }}"
+            echo "Native libraries found: ${{ steps.verify.outputs.found_count }}"
+            echo "AAR found: ${{ steps.aar.outputs.aar_found }}"
+            echo "AAR libvlc.so: ${{ steps.aar.outputs.AAR_LIBVLC }}"
+            echo "AAR libvlcjni.so: ${{ steps.aar.outputs.AAR_JNI }}"
+            echo "AAR libc++_shared.so: ${{ steps.aar.outputs.AAR_CPP }}"
             echo "Branch: $(git branch --show-current)"
-            echo "Commit: $(git rev-parse --short HEAD)"
+            echo "Commit: $(git rev-parse HEAD)"
           } > build-report/final-status.txt
 
-      - name: Upload ARMv7 build artifacts and logs
+      - name: Upload ARMv7 AAR and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MY-Player-ARMv7-Build-Results
+          name: MY-Player-ARMv7-AAR-Build-Results
           path: |
             build-report/
             .dbg/armeabi-v7a/
@@ -188,15 +191,52 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Final verification
+      - name: Final mandatory verification
         if: always()
         shell: bash
         run: |
+          NATIVE="${{ steps.native.outputs.exit_code }}"
           FOUND="${{ steps.verify.outputs.found_count }}"
+          AAR="${{ steps.aar.outputs.aar_found }}"
+          LIBVLC="${{ steps.aar.outputs.AAR_LIBVLC }}"
+          JNI="${{ steps.aar.outputs.AAR_JNI }}"
+          CPP="${{ steps.aar.outputs.AAR_CPP }}"
+
+          FAILED=0
+
+          if [ "$NATIVE" != "0" ]; then
+            echo "FAIL: Native build failed."
+            FAILED=1
+          fi
 
           if [ "$FOUND" != "3" ]; then
-            echo "ARMv7 native verification failed."
+            echo "FAIL: Required native libraries are missing."
+            FAILED=1
+          fi
+
+          if [ "$AAR" != "true" ]; then
+            echo "FAIL: ARMv7 AAR was not generated."
+            FAILED=1
+          fi
+
+          if [ "$LIBVLC" != "true" ]; then
+            echo "FAIL: libvlc.so missing inside AAR."
+            FAILED=1
+          fi
+
+          if [ "$JNI" != "true" ]; then
+            echo "FAIL: libvlcjni.so missing inside AAR."
+            FAILED=1
+          fi
+
+          if [ "$CPP" != "true" ]; then
+            echo "FAIL: libc++_shared.so missing inside AAR."
+            FAILED=1
+          fi
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "ARMv7 AAR BUILD VERIFICATION FAILED."
             exit 1
           fi
 
-          echo "ARMv7 native libraries verified successfully."
+          echo "SUCCESS: ARMv7 native build and AAR verified."
