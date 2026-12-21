@@ -2,9 +2,6 @@ name: MY Player - ARMv7 Native and AAR Build
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - myplayer-source-pruning
 
 permissions:
   contents: read
