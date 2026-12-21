@@ -16,9 +16,11 @@ jobs:
       options: --user 0
 
     env:
+      ANDROID_SDK: /sdk/android-sdk-linux
+      ANDROID_HOME: /sdk/android-sdk-linux
       ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
       NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
-      EXPECTED_JNI: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      EXPECTED_JNI: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7
       EXPECTED_ENGINE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
     steps:
@@ -28,6 +30,7 @@ jobs:
           ref: myplayer-source-pruning
           path: source
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Prepare build environment
         working-directory: source
@@ -35,22 +38,23 @@ jobs:
         run: |
           set -e
 
-          echo "Checking build environment..."
-
           git --version
+          test -d "$ANDROID_SDK"
           test -d "$ANDROID_NDK"
           test -f buildsystem/compile.sh
+          test -f buildsystem/publish.gradle
 
           mkdir -p build-report
 
           {
             echo "MY Player ARMv7 Build"
             echo "Source branch: myplayer-source-pruning"
-            echo "LibVLCJNI expected commit: $EXPECTED_JNI"
-            echo "VLC engine expected commit: $EXPECTED_ENGINE"
+            echo "Source commit: $(git rev-parse HEAD)"
+            echo "Expected LibVLCJNI: $EXPECTED_JNI"
+            echo "Expected VLC engine: $EXPECTED_ENGINE"
             echo "ABI: armeabi-v7a"
             echo "NDK: $ANDROID_NDK"
-          } > build-report/build-info.txt
+          } | tee build-report/build-info.txt
 
       - name: Clean previous ARMv7 outputs
         working-directory: source
@@ -66,6 +70,25 @@ jobs:
 
           echo "Previous ARMv7 outputs cleaned."
 
+      - name: Disable unnecessary local publishing script
+        working-directory: source
+        shell: bash
+        run: |
+          set -e
+
+          if [ -f buildsystem/publish.gradle ]; then
+            mv buildsystem/publish.gradle \
+              buildsystem/publish.gradle.disabled
+          fi
+
+          if [ -f buildsystem/publish.gradle ]; then
+            echo "ERROR: Publishing script is still enabled."
+            exit 1
+          fi
+
+          echo "Local Maven publishing configuration disabled."
+          echo "Only the temporary GitHub Actions checkout is modified."
+
       - name: Build LibVLC ARMv7
         id: native
         working-directory: source
@@ -75,16 +98,23 @@ jobs:
           set +e
           set -o pipefail
 
-          ./buildsystem/compile.sh -l -a arm 2>&1 | tee build-report/native-build.log
+          chmod +x buildsystem/compile.sh
+
+          ./buildsystem/compile.sh -l -a arm \
+            2>&1 | tee build-report/native-build.log
 
           STATUS=${PIPESTATUS[0]}
 
           echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
 
+          echo "Native build exit code: $STATUS" \
+            | tee build-report/native-status.txt
+
           exit 0
 
       - name: Verify native ARMv7 libraries
         id: native-check
+        if: always()
         working-directory: source
         shell: bash
         run: |
@@ -112,6 +142,7 @@ jobs:
 
       - name: Inspect and verify AAR
         id: aar
+        if: always()
         working-directory: source
         shell: bash
         run: |
@@ -128,7 +159,8 @@ jobs:
           mkdir -p build-report
 
           if [ -d "$AAR_DIR" ]; then
-            AAR=$(find "$AAR_DIR" -maxdepth 1 -type f -name "*.aar" | head -n 1)
+            AAR=$(find "$AAR_DIR" -maxdepth 1 \
+              -type f -name "*.aar" | head -n 1)
           fi
 
           if [ -n "$AAR" ] && [ -f "$AAR" ]; then
@@ -143,10 +175,14 @@ jobs:
 
             unzip -Z1 "$AAR" > build-report/aar-contents.txt 2>&1
 
-            grep -Eq '^jni/armeabi-v7a/libvlc\.so$' build-report/aar-contents.txt && AAR_VLC=1
-            grep -Eq '^jni/armeabi-v7a/libvlcjni\.so$' build-report/aar-contents.txt && AAR_JNI=1
-            grep -Eq '^jni/armeabi-v7a/libc\+\+_shared\.so$' build-report/aar-contents.txt && AAR_CPP=1
+            grep -Eq '^jni/armeabi-v7a/libvlc\.so$' \
+              build-report/aar-contents.txt && AAR_VLC=1
 
+            grep -Eq '^jni/armeabi-v7a/libvlcjni\.so$' \
+              build-report/aar-contents.txt && AAR_JNI=1
+
+            grep -Eq '^jni/armeabi-v7a/libc\+\+_shared\.so$' \
+              build-report/aar-contents.txt && AAR_CPP=1
           fi
 
           echo "aar_path=$AAR" >> "$GITHUB_OUTPUT"
@@ -193,11 +229,16 @@ jobs:
             fi
           }
 
-          check "Native build exit code is zero" "$([ "$BUILD_EXIT" = "0" ] && echo 1 || echo 0)"
+          check "Native build exit code is zero" \
+            "$([ "$BUILD_EXIT" = "0" ] && echo 1 || echo 0)"
+
           check "Native libvlc.so" "$NATIVE_VLC"
           check "Native libvlcjni.so" "$NATIVE_JNI"
           check "Native libc++_shared.so" "$NATIVE_CPP"
-          check "AAR file exists" "$([ -n "$AAR_PATH" ] && echo 1 || echo 0)"
+
+          check "AAR file exists" \
+            "$([ -n "$AAR_PATH" ] && echo 1 || echo 0)"
+
           check "AAR archive integrity" "$AAR_VALID"
           check "AAR contains libvlc.so" "$AAR_VLC"
           check "AAR contains libvlcjni.so" "$AAR_JNI"
