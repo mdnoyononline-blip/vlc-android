@@ -310,6 +310,26 @@ if [ ! -d "$VLC_LIBJNI_PATH" ] || [ ! -d "$VLC_LIBJNI_PATH/.git" ]; then
     cd ..
 fi
 
+# MY Player: Disable Maven publishing during local AAR build.
+# This modifies only the temporary LibVLCJNI working tree.
+# The pinned official Git commit remains unchanged.
+
+JNI_BUILD_FILE="${VLC_LIBJNI_PATH}/libvlc/build.gradle"
+
+if [ ! -f "$JNI_BUILD_FILE" ]; then
+    fail "LibVLCJNI module build.gradle not found"
+fi
+
+sed -i '/^[[:space:]]*apply plugin: "com.vanniktech.maven.publish"[[:space:]]*$/d' \
+    "$JNI_BUILD_FILE"
+
+if grep -q 'com.vanniktech.maven.publish' "$JNI_BUILD_FILE"; then
+    fail "Maven Publish plugin is still enabled"
+fi
+
+diagnostic "Maven publishing disabled for local AAR build."
+diagnostic "Official LibVLCJNI source commit remains pinned."
+
 ##########
 # GRADLE #
 ##########
