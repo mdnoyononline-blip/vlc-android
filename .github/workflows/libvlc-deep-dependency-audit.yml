@@ -2,9 +2,6 @@ name: MY Player - Deep Dependency Audit
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - myplayer-source-pruning
 
 permissions:
   contents: read
@@ -40,6 +37,7 @@ jobs:
             echo "Branch: myplayer-source-pruning"
             echo "Mode: READ ONLY"
             echo "No source or build configuration changes authorized."
+            echo "Current target ABI: armeabi-v7a only"
           } > "$REPORT"
 
       - name: Fetch official LibVLCJNI
@@ -53,7 +51,7 @@ jobs:
 
           cd libvlcjni
 
-          JNI_PIN="0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
+          JNI_PIN="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
 
           git fetch origin "$JNI_PIN"
           git checkout --detach "$JNI_PIN"
@@ -264,6 +262,69 @@ jobs:
           echo "Exact compiled FFmpeg decoder inclusion is not established without build verification." \
             >> "$REPORT"
 
+      - name: Audit FFmpeg decoder and codec dependencies
+        run: |
+          set +e
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== FFMPEG DECODER AND CODEC DEPENDENCY AUDIT ==="
+            echo
+            echo "Required video:"
+            echo "H.264, HEVC/H.265 Main and Main10, AV1, VP9"
+            echo
+            echo "Required audio:"
+            echo "AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
+            echo
+            echo "Candidate video:"
+            echo "MPEG-1, MPEG-2/H.262, MPEG-4 Part 2, WMV, VC-1, VP8"
+            echo
+            echo "Candidate audio:"
+            echo "RealAudio, WMA, MP2, AMR, ATRAC, Musepack, Monkey's Audio"
+          } >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "--- FFmpeg decoder identifiers in VLC source ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'AV_CODEC_ID_(H264|HEVC|AV1|VP9|VP8|MPEG[124]VIDEO|WMV[123]|VC1|AC3|EAC3|DTS|TRUEHD|AAC|MP[123]|AMR|ATRAC|WMA|APE|MUSEPACK|REAL)' \
+            HEAD -- modules contrib \
+            >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- FFmpeg build and configure flags ---" >> "$REPORT"
+
+          grep -RInEi \
+            --exclude-dir=.git \
+            'enable-avcodec|disable-avcodec|enable-avformat|disable-avformat|disable-decoder|enable-decoder|disable-mpeg2|ffmpeg' \
+            "$JNI/buildsystem" "$JNI" \
+            >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- VLC codec module registration ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'avcodec|mpeg2|mpeg4|hevc|h264|av1|vp9|vp8|wmv|vc.?1|truehd|eac3|dca|ac3|aac|mp3|wma|amr|atrac|musepack|monkey.?audio|realaudio' \
+            HEAD -- modules/codec modules/demux \
+            >> "$REPORT" 2>&1 || true
+
+          {
+            echo
+            echo "AAC RULE:"
+            echo "MPEG AAC Audio is part of the AAC family."
+            echo "AAC must remain enabled."
+            echo
+            echo "MPEG RULE:"
+            echo "MPEG-2/H.262 is not MPEG-H Part 2/HEVC."
+            echo "Removing MPEG-2 must never disable HEVC."
+            echo
+            echo "Decoder source references do not prove final binary inclusion."
+          } >> "$REPORT"
+
       - name: Inspect codec plugin registration
         run: |
           set +e
@@ -339,7 +400,7 @@ jobs:
           echo "Network feature availability requires dependency and build verification." \
             >> "$REPORT"
 
-      - name: Audit container and subtitle dependencies
+      - name: Audit container modules and dependencies
         run: |
           set +e
 
@@ -348,16 +409,71 @@ jobs:
 
           {
             echo
-            echo "=== CONTAINER AND SUBTITLE DEPENDENCIES ==="
+            echo "=== CONTAINER MODULE AUDIT ==="
+            echo
+            echo "Required: MKV/Matroska, MP4, WebM"
+            echo "Candidates: MOV, MXF, TS/M2TS/MTS, VOB, AVI"
           } >> "$REPORT"
 
+          echo >> "$REPORT"
+          echo "--- Container module source references ---" >> "$REPORT"
+
           git -C "$VLC" grep -nEi \
-            'matroska|mkv|mp4|mov|webm|demux|spudec|pgs|vobsub|subtitle|bluray|dvd|cdda' \
-            HEAD -- modules configure.ac contrib/src \
+            'matroska|webm|mp4|mov|mxf|mpeg.?ts|ts.?demux|vob|avi' \
+            HEAD -- modules/demux modules/mux \
             >> "$REPORT" 2>&1 || true
 
-          echo "PGS and VobSub are protected: no removal authorized." \
+          echo >> "$REPORT"
+          echo "--- Container module build declarations ---" >> "$REPORT"
+
+          find "$VLC/modules" -type f \
+            \( -name 'Makefile.am' -o -name 'modules.am' \) \
+            -exec grep -nHiE \
+            'matroska|webm|mp4|mov|mxf|mpeg.?ts|vob|avi' \
+            {} \; >> "$REPORT" 2>&1 || true
+
+          echo "Container references alone do not prove final module inclusion." \
             >> "$REPORT"
+
+      - name: Audit PGS and VobSub subtitle dependencies
+        run: |
+          set +e
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== PGS AND VOBSUB SUBTITLE AUDIT ==="
+            echo
+            echo "Candidates under investigation:"
+            echo "PGS / HDMV subtitles"
+            echo "VobSub / DVD SPU subtitles"
+          } >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "--- Subtitle decoder references ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'pgs|hdmv|spudec|vobsub|dvd.?sub|subtitle|bluray|blu.?ray|AV_CODEC_ID_HDMV_PGS_SUBTITLE' \
+            HEAD -- modules contrib/src \
+            >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- Subtitle module build declarations ---" >> "$REPORT"
+
+          find "$VLC/modules" -type f \
+            \( -name 'Makefile.am' -o -name 'modules.am' \) \
+            -exec grep -nHiE \
+            'pgs|hdmv|spudec|vobsub|subtitle|bluray|dvd' \
+            {} \; >> "$REPORT" 2>&1 || true
+
+          {
+            echo
+            echo "PGS and VobSub removal is NOT authorized by this source scan."
+            echo "Shared decoder dependencies must be checked before any removal."
+            echo "HEVC video playback must remain unaffected."
+          } >> "$REPORT"
 
       - name: Inspect ABI and native build packaging
         run: |
@@ -369,6 +485,8 @@ jobs:
           {
             echo
             echo "=== ANDROID ABI AND NATIVE PACKAGING ==="
+            echo "Current target: armeabi-v7a only"
+            echo "arm64-v8a: postponed"
           } >> "$REPORT"
 
           grep -RInE \
@@ -376,7 +494,8 @@ jobs:
             "$JNI" --exclude-dir=.git \
             >> "$REPORT" 2>&1 || true
 
-          echo "No APK/AAR was built. Final ABI and native inclusion remain UNKNOWN." \
+          echo "No APK/AAR was built by this audit." >> "$REPORT"
+          echo "Final ABI and native inclusion require build artifact verification." \
             >> "$REPORT"
 
       - name: Verify no MY Player source modifications
@@ -389,8 +508,8 @@ jobs:
             echo "=== MY PLAYER REPOSITORY SAFETY ==="
             git status --short
             echo
-            echo "No MY Player source files intentionally modified."
-            echo "External source repositories stored outside workspace."
+            echo "This workflow is intended to be read-only."
+            echo "External source repositories are stored outside workspace."
           } >> "$REPORT"
 
       - name: Generate final safety decision
@@ -406,10 +525,10 @@ jobs:
             echo
             echo "UNKNOWN = KEEP"
             echo "UNCERTAIN DEPENDENCY = KEEP"
-            echo "NO MODULE REMOVAL AUTHORIZED"
+            echo "NO MODULE REMOVAL AUTHORIZED BY THIS AUDIT"
             echo "NO BUILD FLAG CHANGE AUTHORIZED"
             echo "NO SOURCE PATCH CHANGE AUTHORIZED"
-            echo "NO CODEC OR NETWORK FEATURE REMOVAL AUTHORIZED"
+            echo "NETWORK MODULES MUST REMAIN UNCHANGED"
             echo
             echo "Required video:"
             echo "H.264, HEVC Main/Main10, AV1, VP9"
@@ -417,16 +536,26 @@ jobs:
             echo "Required audio:"
             echo "AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
             echo
+            echo "AAC clarification:"
+            echo "MPEG AAC Audio belongs to the AAC family; keep AAC."
+            echo
+            echo "MPEG clarification:"
+            echo "MPEG-2/H.262 is distinct from MPEG-H Part 2/HEVC."
+            echo
             echo "Required containers:"
             echo "MKV, MP4, WebM"
+            echo
+            echo "Candidate formats require dependency proof before removal."
+            echo "PGS and VobSub remain protected pending dependency verification."
             echo
             echo "Required network:"
             echo "RTSP, RTMP, SRT, MMS, HTTP, HTTPS"
             echo "UDP, RTP, FTP, FTPS, SFTP, SMB2, NFS"
             echo "HLS, DASH, UPnP/DLNA"
             echo
-            echo "Required ABIs:"
-            echo "arm64-v8a, armeabi-v7a"
+            echo "Current build ABI:"
+            echo "armeabi-v7a only"
+            echo "arm64-v8a postponed"
             echo
             echo "Priority:"
             echo "Playback Compatibility > Network Compatibility > Stability > APK Size"
