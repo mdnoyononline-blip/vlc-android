@@ -1,1 +1,5 @@
-apply from: "${rootProject.projectDir}/buildsystem/publish.gradle.kts"
+
+apply from: new File(
+    rootProject.projectDir.parentFile,
+    "buildsystem/publish.gradle.kts"
+)
