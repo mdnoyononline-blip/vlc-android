@@ -38,6 +38,10 @@ jobs:
         run: |
           set -e
 
+          # Configure Git identity for VLC custom patch commits.
+          git config --global user.name "MY Player Build"
+          git config --global user.email "myplayer-build@users.noreply.github.com"
+
           git --version
           test -d "$ANDROID_SDK"
           test -d "$ANDROID_NDK"
@@ -54,6 +58,8 @@ jobs:
             echo "Expected VLC engine: $EXPECTED_ENGINE"
             echo "ABI: armeabi-v7a"
             echo "NDK: $ANDROID_NDK"
+            echo "Git user: $(git config --global user.name)"
+            echo "Git email: $(git config --global user.email)"
           } | tee build-report/build-info.txt
 
       - name: Clean previous ARMv7 outputs
