@@ -535,7 +535,7 @@ jobs:
           echo "Final ABI and native inclusion require build artifact verification." \
             >> "$REPORT"
 
-      - name: Verify MY Player source is unchanged
+            - name: Verify MY Player source is unchanged
         if: always()
         run: |
           set -euo pipefail
@@ -547,18 +547,37 @@ jobs:
             echo
             echo "=== MY PLAYER REPOSITORY SAFETY ==="
 
-            if [ -d "$SOURCE/.git" ]; then
-              git -C "$SOURCE" status --short || true
-              echo
-              echo "Source branch commit:"
-              git -C "$SOURCE" rev-parse HEAD || true
+            if [ ! -d "$SOURCE" ]; then
+              echo "FAIL: Source checkout directory not found."
+              exit 1
+            fi
+
+            if [ ! -d "$SOURCE/.git" ]; then
+              echo "FAIL: Git repository metadata not found."
+              exit 1
+            fi
+
+            echo "PASS: Source repository found."
+
+            echo "Current branch:"
+            git -C "$SOURCE" branch --show-current
+
+            echo "Current commit:"
+            git -C "$SOURCE" rev-parse HEAD
+
+            echo "Working tree status:"
+            git -C "$SOURCE" status --short
+
+            if [ -z "$(git -C "$SOURCE" status --porcelain)" ]; then
+              echo "PASS: Source working tree unchanged."
             else
-              echo "WARNING: Source checkout directory not found."
+              echo "WARNING: Source working tree has changes."
             fi
 
             echo
             echo "This workflow is intended to be read-only."
             echo "External source repositories are stored outside workspace."
+
           } >> "$REPORT"
 
       - name: Generate final safety decision
