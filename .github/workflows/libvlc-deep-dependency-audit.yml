@@ -44,7 +44,7 @@ jobs:
             echo "No source or build configuration changes authorized."
           } > "$REPORT"
 
-      - name: Fetch official VLC and LibVLCJNI sources
+          - name: Fetch official VLC and LibVLCJNI sources
         run: |
           set -euo pipefail
 
@@ -55,6 +55,7 @@ jobs:
           ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
           JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
 
+          # Fetch official VLC source
           git clone --no-checkout \
             https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
 
@@ -85,6 +86,7 @@ jobs:
             exit 1
           fi
 
+          # Fetch official LibVLCJNI source
           git clone --no-checkout \
             https://code.videolan.org/videolan/libvlcjni.git "$SRC/libvlcjni"
 
@@ -92,13 +94,28 @@ jobs:
             '+refs/heads/*:refs/remotes/origin/*' \
             '+refs/tags/*:refs/tags/*'
 
-          git -C "$SRC/libvlcjni" cat-file -e "$JNI_COMMIT^{commit}"
-          git -C "$SRC/libvlcjni" checkout --detach "$JNI_COMMIT"
+          # Resolve the supplied commit prefix to its full commit hash
+          RESOLVED_JNI="$(
+            git -C "$SRC/libvlcjni" rev-parse \
+              "$JNI_COMMIT^{commit}"
+          )"
 
-          ACTUAL_JNI="$(git -C "$SRC/libvlcjni" rev-parse HEAD)"
+          if [ "${#RESOLVED_JNI}" -ne 40 ]; then
+            echo "ERROR: LibVLCJNI full commit hash is invalid."
+            exit 1
+          fi
 
-          if [ "$ACTUAL_JNI" != "$JNI_COMMIT" ]; then
+          # Checkout the resolved full commit
+          git -C "$SRC/libvlcjni" checkout --detach "$RESOLVED_JNI"
+
+          ACTUAL_JNI="$(
+            git -C "$SRC/libvlcjni" rev-parse HEAD
+          )"
+
+          if [ "$ACTUAL_JNI" != "$RESOLVED_JNI" ]; then
             echo "ERROR: LibVLCJNI checkout mismatch."
+            echo "Expected: $RESOLVED_JNI"
+            echo "Actual: $ACTUAL_JNI"
             exit 1
           fi
 
@@ -125,8 +142,10 @@ jobs:
 
             echo
             echo "=== LIBVLCJNI SOURCE ==="
-            echo "Expected JNI: $JNI_COMMIT"
-            echo "Actual JNI: $ACTUAL_JNI"
+            echo "Provided commit prefix: $JNI_COMMIT"
+            echo "Resolved full commit: $RESOLVED_JNI"
+            echo "Actual checkout: $ACTUAL_JNI"
+            echo "PASS: LibVLCJNI checkout verified."
 
             echo
             echo "=== ACTUAL VLC ENGINE COMMIT ==="
@@ -135,7 +154,7 @@ jobs:
             echo
             echo "=== ACTUAL LIBVLCJNI COMMIT ==="
             git -C "$SRC/libvlcjni" log -1 --format=fuller
-          } >> "$REPORT"
+          } >> "$REPORT" 
 
       - name: Verify Android engine pin in LibVLCJNI
         run: |
