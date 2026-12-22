@@ -1,0 +1,369 @@
+name: MY Player - Targeted Dependency Audit
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/targeted-dependency-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-targeted-dependency-audit
+  cancel-in-progress: false
+
+jobs:
+  dependency-audit:
+    name: Audit Plugin and Module Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout MY Player source branch
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          path: myplayer-source
+          fetch-depth: 0
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch pinned official VLC and LibVLCJNI
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="$RUNNER_TEMP/myplayer-dependency-audit"
+          mkdir -p "$ROOT"
+
+          VLC_COMMIT="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+          JNI_PREFIX="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
+
+          git clone --filter=blob:none \
+            https://code.videolan.org/videolan/vlc.git "$ROOT/vlc"
+
+          git -C "$ROOT/vlc" checkout --detach "$VLC_COMMIT"
+
+          git clone --filter=blob:none \
+            https://code.videolan.org/videolan/libvlcjni.git "$ROOT/libvlcjni"
+
+          git -C "$ROOT/libvlcjni" checkout --detach "$JNI_PREFIX"
+
+          VLC_ACTUAL="$(git -C "$ROOT/vlc" rev-parse HEAD)"
+          JNI_ACTUAL="$(git -C "$ROOT/libvlcjni" rev-parse HEAD)"
+
+          test "$VLC_ACTUAL" = "$VLC_COMMIT"
+
+          case "$JNI_ACTUAL" in
+            "$JNI_PREFIX"*) ;;
+            *)
+              echo "FAIL: LibVLCJNI commit mismatch"
+              exit 1
+              ;;
+          esac
+
+          echo "VLC=$VLC_ACTUAL" | tee "$ROOT/pinned-commits.txt"
+          echo "LIBVLCJNI=$JNI_ACTUAL" | tee -a "$ROOT/pinned-commits.txt"
+
+      - name: Generate targeted dependency evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p dependency-audit
+
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import os
+          import re
+          import subprocess
+
+          base = Path(os.environ["RUNNER_TEMP"]) / "myplayer-dependency-audit"
+          vlc = base / "vlc"
+          jni = base / "libvlcjni"
+          repo = Path("myplayer-source")
+
+          out = Path(
+              "dependency-audit/TARGETED-DEPENDENCY-AUDIT.txt"
+          )
+
+          if not (vlc / "modules").is_dir():
+              raise SystemExit("VLC modules directory missing")
+
+          if not (jni / "libvlc" / "patches").is_dir():
+              raise SystemExit("LibVLCJNI patches directory missing")
+
+          protected = re.compile(
+              r"h264|avcodec|hevc|h265|av1|dav1d|vp9|ac3|eac3|dts|truehd|aac|mp3|matroska|mkv|mp4|webm",
+              re.I
+          )
+
+          candidates = re.compile(
+              r"mpeg.?1|mpeg.?2|mpeg.?4|wmv|vc.?1|vp8|real.?audio|wma|mp2|amr|atrac|musepack|monkey.?s.?audio|mxf|avi|mpeg.?ts|vob|quicktime|mov|spudec|pgs",
+              re.I
+          )
+
+          network = re.compile(
+              r"rtsp|rtmp|srt|mms|https?|ftp|ftps|sftp|smb|nfs|hls|dash|upnp|live555|stream_out",
+              re.I
+          )
+
+          def logical_lines(path):
+              raw = path.read_text(errors="replace").splitlines()
+              buf = ""
+              start = 0
+
+              for n, line in enumerate(raw, 1):
+                  if not buf:
+                      start = n
+
+                  buf += line.rstrip().removesuffix("\\").rstrip() + " "
+
+                  if line.rstrip().endswith("\\"):
+                      continue
+
+                  yield start, buf.strip()
+                  buf = ""
+
+              if buf:
+                  yield start, buf.strip()
+
+          report = [
+              "MY PLAYER - TARGETED DEPENDENCY AUDIT",
+              "=====================================",
+              "",
+              "Purpose: Read-only dependency evidence.",
+              "Target ABI plan: armeabi-v7a only.",
+              "",
+              "PINNED SOURCE COMMITS",
+              "---------------------",
+              subprocess.check_output(
+                  ["git", "-C", str(vlc), "rev-parse", "HEAD"],
+                  text=True
+              ).strip(),
+              subprocess.check_output(
+                  ["git", "-C", str(jni), "rev-parse", "HEAD"],
+                  text=True
+              ).strip(),
+              "",
+              "IMPORTANT LIMITATION",
+              "---------------------",
+              "Automake declarations and source references are evidence,",
+              "not a complete runtime dependency graph.",
+              "No candidate is approved for removal by this report alone.",
+              "Dynamic plugin loading and configure conditionals require",
+              "additional review.",
+              ""
+          ]
+
+          makefiles = sorted((vlc / "modules").rglob("Makefile.am"))
+
+          report += [
+              f"MODULE MAKEFILES FOUND: {len(makefiles)}",
+              "",
+              "PLUGIN DECLARATIONS AND BUILD DEPENDENCIES",
+              "------------------------------------------"
+          ]
+
+          for mf in makefiles:
+              for line_no, statement in logical_lines(mf):
+                  if re.search(
+                      r"(_plugin_la_(SOURCES|LIBADD|DEPENDENCIES|LDFLAGS|CPPFLAGS)|SUBDIRS\s*=)",
+                      statement
+                  ):
+                      report.append(
+                          f"{mf.relative_to(vlc)}:{line_no}: {statement}"
+                      )
+
+          report += [
+              "",
+              "CANDIDATE CODEC / CONTAINER EVIDENCE",
+              "-----------------------------------"
+          ]
+
+          for mf in makefiles:
+              for line_no, statement in logical_lines(mf):
+                  if candidates.search(statement) or candidates.search(
+                      str(mf.relative_to(vlc))
+                  ):
+                      report.append(
+                          f"{mf.relative_to(vlc)}:{line_no}: {statement}"
+                      )
+
+          report += [
+              "",
+              "PROTECTED PLAYBACK EVIDENCE",
+              "---------------------------"
+          ]
+
+          for mf in makefiles:
+              for line_no, statement in logical_lines(mf):
+                  if protected.search(statement) or protected.search(
+                      str(mf.relative_to(vlc))
+                  ):
+                      report.append(
+                          f"{mf.relative_to(vlc)}:{line_no}: {statement}"
+                      )
+
+          report += [
+              "",
+              "NETWORK MODULE DECLARATION EVIDENCE",
+              "-----------------------------------"
+          ]
+
+          for mf in makefiles:
+              for line_no, statement in logical_lines(mf):
+                  if network.search(statement) or network.search(
+                      str(mf.relative_to(vlc))
+                  ):
+                      report.append(
+                          f"{mf.relative_to(vlc)}:{line_no}: {statement}"
+                      )
+
+          report += [
+              "",
+              "NETWORK-SENSITIVE TREE SHA256 MANIFEST",
+              "---------------------------------------"
+          ]
+
+          for rel in (
+              "modules/access",
+              "modules/stream_out",
+              "modules/services_discovery",
+              "modules/demux"
+          ):
+              folder = vlc / rel
+
+              if not folder.is_dir():
+                  report.append(f"MISSING: {rel}")
+                  continue
+
+              files = sorted(
+                  p for p in folder.rglob("*") if p.is_file()
+              )
+
+              digest = hashlib.sha256()
+
+              for file in files:
+                  digest.update(str(file.relative_to(vlc)).encode())
+                  digest.update(b"\0")
+                  digest.update(file.read_bytes())
+                  digest.update(b"\0")
+
+              report.append(
+                  f"{rel}: files={len(files)} "
+                  f"tree_sha256={digest.hexdigest()}"
+              )
+
+          report += [
+              "",
+              "LIBVLCJNI ANDROID BUILD CONFIGURATION",
+              "-------------------------------------"
+          ]
+
+          for rel in (
+              "buildsystem/compile.sh",
+              "buildsystem/Makefile",
+              "libvlc/Android.mk",
+              "libvlcjni/Android.mk"
+          ):
+              path = jni / rel
+
+              if path.is_file():
+                  report.append(f"FOUND: {rel}")
+
+                  for line_no, line in enumerate(
+                      path.read_text(errors="replace").splitlines(), 1
+                  ):
+                      if re.search(
+                          r"configure|module|plugin|abi|armeabi|disable|enable|vlc",
+                          line,
+                          re.I
+                      ):
+                          report.append(
+                              f"{rel}:{line_no}: {line.strip()}"
+                          )
+
+          report += [
+              "",
+              "PATCH SERIES INVENTORY",
+              "----------------------"
+          ]
+
+          patches = sorted(
+              (jni / "libvlc" / "patches").rglob("*.patch")
+          )
+
+          report.append(f"PATCH FILES: {len(patches)}")
+
+          for patch in patches:
+              report.append(f"  {patch.relative_to(jni)}")
+
+          report += [
+              "",
+              "MY PLAYER SOURCE BRANCH CHECK",
+              "-----------------------------",
+              f"Repository checkout exists: {repo.is_dir()}"
+          ]
+
+          if repo.is_dir():
+              branch = subprocess.check_output(
+                  ["git", "-C", str(repo), "branch", "--show-current"],
+                  text=True
+              ).strip()
+
+              head = subprocess.check_output(
+                  ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                  text=True
+              ).strip()
+
+              report.append(f"Branch: {branch}")
+              report.append(f"Commit: {head}")
+
+          report += [
+              "",
+              "SAFETY DECISION",
+              "---------------",
+              "NO AUTOMATIC PRUNING AUTHORIZED.",
+              "Network Modules must remain unchanged.",
+              "Protected codecs and containers must remain supported.",
+              "Uncertain dependencies must be retained.",
+              "This workflow does not modify source, patches, or build flags."
+          ]
+
+          out.write_text("\n".join(report) + "\n")
+
+          print(f"Report generated: {out}")
+          print(f"Report lines: {len(report)}")
+          PY
+
+      - name: Verify MY Player source remains unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -n "$(git -C myplayer-source status --porcelain)" ]; then
+            echo "FAIL: Source checkout became dirty"
+            git -C myplayer-source status --short
+            exit 1
+          fi
+
+          echo "PASS: Source checkout remains unchanged"
+
+      - name: Upload dependency audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Targeted-Dependency-Audit
+          path: dependency-audit/
+          if-no-files-found: error
+          retention-days: 14
+          
