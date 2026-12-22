@@ -1,0 +1,358 @@
+name: MY Player - Final Safe Pruning Decision Audit
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/final-safe-pruning-decision-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-final-safe-pruning-audit
+  cancel-in-progress: false
+
+jobs:
+  final-audit:
+    name: Final Codec, Container and Network Safety Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      VLC_COMMIT: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+      JNI_COMMIT: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+
+    steps:
+      - name: Checkout MY Player source branch
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          path: myplayer-source
+
+      - name: Fetch exact official VLC source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir official-vlc
+          cd official-vlc
+
+          git init
+          git remote add origin https://code.videolan.org/videolan/vlc.git
+          git fetch --depth=1 origin "$VLC_COMMIT"
+          git checkout --detach FETCH_HEAD
+
+          ACTUAL="$(git rev-parse HEAD)"
+
+          if [ "$ACTUAL" != "$VLC_COMMIT" ]; then
+            echo "ERROR: VLC commit mismatch"
+            exit 1
+          fi
+
+          echo "Verified VLC commit: $ACTUAL"
+
+      - name: Fetch exact official LibVLCJNI source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir official-jni
+          cd official-jni
+
+          git init
+          git remote add origin https://code.videolan.org/videolan/libvlcjni.git
+          git fetch --depth=1 origin "$JNI_COMMIT"
+          git checkout --detach FETCH_HEAD
+
+          ACTUAL="$(git rev-parse HEAD)"
+
+          if [[ "$ACTUAL" != "$JNI_COMMIT"* ]]; then
+            echo "ERROR: LibVLCJNI commit mismatch"
+            exit 1
+          fi
+
+          echo "Verified LibVLCJNI commit: $ACTUAL"
+
+      - name: Generate final safety evidence report
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p audit-output
+
+          cat > audit.py <<'PYTHON'
+          import hashlib
+          import subprocess
+          from pathlib import Path
+
+          VLC = Path("official-vlc")
+          JNI = Path("official-jni")
+          OUT = Path("audit-output/FINAL-SAFE-PRUNING-DECISION.txt")
+
+          report = []
+
+          def add(text=""):
+              report.append(str(text))
+
+          def git_grep(repo, pattern, paths):
+              command = [
+                  "git", "-C", str(repo), "grep",
+                  "-n", "-i", "-E", pattern, "--", *paths
+              ]
+              result = subprocess.run(
+                  command,
+                  text=True,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE
+              )
+              if result.returncode == 0:
+                  return result.stdout.splitlines()
+              return []
+
+          def tree_hash(repo, directories):
+              digest = hashlib.sha256()
+              for directory in directories:
+                  base = repo / directory
+                  if not base.exists():
+                      digest.update(f"MISSING:{directory}\n".encode())
+                      continue
+                  for path in sorted(p for p in base.rglob("*") if p.is_file()):
+                      relative = path.relative_to(repo).as_posix()
+                      digest.update(relative.encode())
+                      digest.update(b"\0")
+                      with path.open("rb") as stream:
+                          for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                              digest.update(chunk)
+                      digest.update(b"\0")
+              return digest.hexdigest()
+
+          add("MY PLAYER - FINAL SAFE PRUNING DECISION AUDIT")
+          add("=" * 58)
+          add()
+          add("AUDIT TYPE: READ-ONLY")
+          add("TARGET ABI: armeabi-v7a ONLY")
+          add("SOURCE: Official pinned VLC 3.x and LibVLCJNI")
+          add()
+          add("PINNED COMMITS")
+          add("-" * 58)
+          add(subprocess.check_output(
+              ["git", "-C", str(VLC), "rev-parse", "HEAD"], text=True
+          ).strip())
+          add(subprocess.check_output(
+              ["git", "-C", str(JNI), "rev-parse", "HEAD"], text=True
+          ).strip())
+          add()
+
+          network_dirs = [
+              "modules/access",
+              "modules/access_output",
+              "modules/stream_out",
+              "modules/services_discovery",
+          ]
+
+          network_hash_before = tree_hash(VLC, network_dirs)
+
+          add("NETWORK MODULE PROTECTION")
+          add("-" * 58)
+          add("Protected directories:")
+          for directory in network_dirs:
+              add(f"  KEEP UNCHANGED: {directory}")
+          add(f"Network source fingerprint before scan: {network_hash_before}")
+          add("No network source files or build flags are modified by this audit.")
+          add()
+
+          candidate_groups = [
+              (
+                  "VIDEO CODECS REQUESTED FOR POSSIBLE REMOVAL",
+                  [
+                      ("MPEG-1", r"mpeg[ _-]?1|mpgv"),
+                      ("MPEG-2", r"mpeg[ _-]?2|mpeg2video"),
+                      ("MPEG-4 Part 2", r"mpeg[ _-]?4[ _-]?(part[ _-]?)?2|mp4v"),
+                      ("WMV", r"\bwmv[123]?\b|wmv[ _-]?video"),
+                      ("VC-1", r"\bvc[ _-]?1\b|wmv[ _-]?9"),
+                      ("VP8", r"\bvp8\b|vpx"),
+                  ],
+              ),
+              (
+                  "AUDIO CODECS REQUESTED FOR POSSIBLE REMOVAL",
+                  [
+                      ("RealAudio", r"realaudio|real[ _-]?audio|cook"),
+                      ("WMA", r"\bwma[123]?\b|windows media audio"),
+                      ("MP2", r"\bmp2\b|mpeg[ _-]?audio[ _-]?layer[ _-]?ii"),
+                      ("AMR", r"\bamr[ _-]?(nb|wb)?\b"),
+                      ("ATRAC", r"\batrac[0-9]?\b"),
+                      ("Musepack", r"\bmusepack\b|\bmpc\b"),
+                      ("Monkey's Audio", r"monkey.?s audio|\bape\b"),
+                  ],
+              ),
+              (
+                  "CONTAINERS REQUESTED FOR POSSIBLE REMOVAL",
+                  [
+                      ("MOV / QuickTime", r"quicktime|qt[ _-]?demux|\.mov\b"),
+                      ("MXF", r"\bmxf\b"),
+                      ("MPEG-TS", r"mpeg[ _-]?ts|mpegts"),
+                      ("VOB", r"\bvob\b"),
+                      ("AVI", r"\bavi\b|avi[ _-]?demux"),
+                      ("WMV container", r"asf|windows media format"),
+                  ],
+              ),
+              (
+                  "SCREEN CAPTURE / RECORDING REQUESTED FOR REMOVAL",
+                  [
+                      ("Screen capture", r"screen[ _-]?(capture|input|record|recording)|xcb_screen"),
+                  ],
+              ),
+              (
+                  "OPTIONAL SUBTITLE MODULES - DO NOT REMOVE WITHOUT PROOF",
+                  [
+                      ("PGS", r"\bpgs\b|hdmv[ _-]?pgs"),
+                      ("VobSub / SPU decoder", r"spudec|vobsub|\.sub\b"),
+                  ],
+              ),
+          ]
+
+          search_paths = [
+              "modules",
+              "include",
+              "src",
+              "configure.ac",
+          ]
+
+          add("CANDIDATE SOURCE REFERENCES")
+          add("-" * 58)
+          add("These are source-reference matches, not proof of safe removal.")
+          add()
+
+          for group_name, candidates in candidate_groups:
+              add(group_name)
+              add("~" * 58)
+
+              for label, pattern in candidates:
+                  matches = git_grep(VLC, pattern, search_paths)
+                  add(f"{label}: {len(matches)} matching source lines")
+
+                  if matches:
+                      for line in matches[:100]:
+                          add("  " + line)
+                      if len(matches) > 100:
+                          add(f"  ... {len(matches) - 100} additional matches omitted")
+                  else:
+                      add("  No matching lines found in searched paths.")
+
+                  add()
+
+          protected_groups = [
+              ("H.264", r"h264|avc"),
+              ("HEVC / H.265", r"hevc|h265"),
+              ("AV1", r"\bav1\b|aom"),
+              ("VP9", r"\bvp9\b"),
+              ("AC3", r"\bac3\b|a52"),
+              ("E-AC-3", r"e[._ -]?ac[._ -]?3|eac3"),
+              ("DTS", r"\bdts\b"),
+              ("TrueHD", r"true[ _-]?hd|mlp"),
+              ("AAC", r"\baac\b"),
+              ("MP3", r"\bmp3\b|mpga"),
+              ("MKV / Matroska", r"matroska|mkv"),
+              ("MP4", r"mov[ _-]?mp4|mp4[ _-]?mux|mp4[ _-]?demux"),
+              ("WebM", r"\bwebm\b"),
+          ]
+
+          add("PROTECTED PLAYBACK FORMATS - REQUIRED TO KEEP")
+          add("-" * 58)
+
+          for label, pattern in protected_groups:
+              matches = git_grep(VLC, pattern, search_paths)
+              add(f"{label}: {len(matches)} matching source lines")
+              for line in matches[:30]:
+                  add("  " + line)
+              if len(matches) > 30:
+                  add(f"  ... {len(matches) - 30} additional matches omitted")
+              add()
+
+          add("MODULE BUILD DECLARATIONS")
+          add("-" * 58)
+          declarations = git_grep(
+              VLC,
+              r"_plugin_la_(SOURCES|LIBADD|DEPENDENCIES|CPPFLAGS|LDFLAGS)",
+              ["modules"]
+          )
+          add(f"Matching module build declaration lines: {len(declarations)}")
+          for line in declarations[:500]:
+              add(line)
+          if len(declarations) > 500:
+              add(f"... {len(declarations) - 500} additional lines omitted")
+          add()
+
+          add("LIBVL CJNI AND ANDROID BUILD REFERENCES")
+          add("-" * 58)
+          jni_matches = git_grep(
+              JNI,
+              r"abiFilters|armeabi|android|vlc|plugin|module|configure|disable",
+              ["."]
+          )
+          add(f"Matching LibVLCJNI lines: {len(jni_matches)}")
+          for line in jni_matches[:250]:
+              add(line)
+          if len(jni_matches) > 250:
+              add(f"... {len(jni_matches) - 250} additional lines omitted")
+          add()
+
+          network_hash_after = tree_hash(VLC, network_dirs)
+
+          add("NETWORK MODULE FINGERPRINT CHECK")
+          add("-" * 58)
+          add(f"Before: {network_hash_before}")
+          add(f"After:  {network_hash_after}")
+          add(
+              "Fingerprint unchanged during this read-only audit."
+              if network_hash_before == network_hash_after
+              else "ERROR: Network source fingerprint changed."
+          )
+          add()
+
+          add("FINAL DECISION")
+          add("-" * 58)
+          add("NO AUTOMATIC SOURCE PRUNING IS AUTHORIZED BY THIS REPORT.")
+          add("Candidate references require manual dependency and configure review.")
+          add("If a dependency is uncertain, KEEP the codec or module.")
+          add("Do not modify Network Modules, their dependencies, or their flags.")
+          add("Keep all protected playback codecs and containers.")
+          add("Screen capture removal must not remove network streaming support.")
+          add("PGS and VobSub remain KEEP unless separately proven safe.")
+          add()
+
+          OUT.write_text("\n".join(report) + "\n", encoding="utf-8")
+
+          if network_hash_before != network_hash_after:
+              raise SystemExit("Network fingerprint mismatch")
+
+          print(f"Report created: {OUT}")
+          print(f"Report lines: {len(report)}")
+          PYTHON
+
+          python3 audit.py
+
+      - name: Verify MY Player source was not changed
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -n "$(git -C myplayer-source status --porcelain)" ]; then
+            echo "ERROR: MY Player source working tree is not clean."
+            git -C myplayer-source status --short
+            exit 1
+          fi
+
+          echo "PASS: MY Player source remains unchanged."
+
+      - name: Upload final audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Final-Safe-Pruning-Decision-Audit
+          path: audit-output/FINAL-SAFE-PRUNING-DECISION.txt
+          if-no-files-found: error
+          retention-days: 30
