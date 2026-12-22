@@ -232,6 +232,7 @@ jobs:
             local APPLIED=0
             local FAILED=0
             local PATCH
+            local RESULT=0
 
             rm -rf "$DEST"
 
@@ -261,7 +262,6 @@ jobs:
             if [ "$FAILED" -eq 0 ] && \
                [ "$APPLIED" -eq "${#PATCHES[@]}" ]; then
               echo "RESULT: PASS" >> "$REPORT"
-              RESULT=0
             else
               echo "RESULT: FAIL - REVIEW REQUIRED" >> "$REPORT"
               RESULT=1
@@ -535,7 +535,7 @@ jobs:
           echo "Final ABI and native inclusion require build artifact verification." \
             >> "$REPORT"
 
-            - name: Verify MY Player source is unchanged
+      - name: Verify MY Player source is unchanged
         if: always()
         run: |
           set -euo pipefail
@@ -552,7 +552,7 @@ jobs:
               exit 1
             fi
 
-            if [ ! -d "$SOURCE/.git" ]; then
+            if [ ! -e "$SOURCE/.git" ]; then
               echo "FAIL: Git repository metadata not found."
               exit 1
             fi
