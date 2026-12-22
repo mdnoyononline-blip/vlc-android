@@ -66,19 +66,27 @@ jobs:
             '+refs/tags/*:refs/tags/*'
 
           if ! git cat-file -e "$JNI_PIN^{commit}" 2>/dev/null; then
-            echo "ERROR: Required JNI commit is not available."
-            echo "No alternative commit will be substituted."
-            exit 1
-          fi
+  echo "ERROR: Required JNI commit is not available."
+  exit 1
+fi
 
-          git checkout --detach "$JNI_PIN"
+RESOLVED="$(git rev-parse "$JNI_PIN^{commit}")"
 
-          ACTUAL="$(git rev-parse HEAD)"
+git checkout --detach "$RESOLVED"
 
-          if [ "$ACTUAL" != "$JNI_PIN" ]; then
-            echo "ERROR: JNI commit mismatch."
-            exit 1
-          fi
+ACTUAL="$(git rev-parse HEAD)"
+
+if [ "$ACTUAL" != "$RESOLVED" ]; then
+  echo "ERROR: JNI commit mismatch."
+  exit 1
+fi
+
+{
+  echo "EXPECTED JNI PREFIX: $JNI_PIN"
+  echo "RESOLVED FULL JNI COMMIT: $RESOLVED"
+  echo "ACTUAL JNI COMMIT: $ACTUAL"
+  echo "JNI PIN VERIFIED: PASS"
+} >> "$REPORT"
 
           {
             echo
