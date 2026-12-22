@@ -44,6 +44,7 @@ jobs:
             echo "Network modules: protected and unchanged"
           } > "$REPORT"
 
+      
       - name: Fetch and verify official LibVLCJNI commit
         run: |
           set -euo pipefail
@@ -66,27 +67,28 @@ jobs:
             '+refs/tags/*:refs/tags/*'
 
           if ! git cat-file -e "$JNI_PIN^{commit}" 2>/dev/null; then
-  echo "ERROR: Required JNI commit is not available."
-  exit 1
-fi
+            echo "ERROR: Required JNI commit is not available."
+            exit 1
+          fi
 
-RESOLVED="$(git rev-parse "$JNI_PIN^{commit}")"
+          ACTUAL="$(git rev-parse "$JNI_PIN^{commit}")"
+          git checkout --detach "$ACTUAL"
 
-git checkout --detach "$RESOLVED"
+          if [ "$(git rev-parse HEAD)" != "$ACTUAL" ]; then
+            echo "ERROR: JNI commit mismatch."
+            exit 1
+          fi
 
-ACTUAL="$(git rev-parse HEAD)"
+          {
+            echo
+            echo "=== OFFICIAL LIBVLCJNI ==="
+            git remote -v
+            git log -1 --format=fuller
+            echo "EXPECTED JNI: $JNI_PIN"
+            echo "ACTUAL JNI: $ACTUAL"
+            echo "JNI PIN VERIFIED: PASS"
+          } >> "$REPORT"
 
-if [ "$ACTUAL" != "$RESOLVED" ]; then
-  echo "ERROR: JNI commit mismatch."
-  exit 1
-fi
-
-{
-  echo "EXPECTED JNI PREFIX: $JNI_PIN"
-  echo "RESOLVED FULL JNI COMMIT: $RESOLVED"
-  echo "ACTUAL JNI COMMIT: $ACTUAL"
-  echo "JNI PIN VERIFIED: PASS"
-} >> "$REPORT"
 
           {
             echo
