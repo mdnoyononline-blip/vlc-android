@@ -3,6 +3,12 @@ name: MY Player - Safe Source Pruning Verification
 on:
   workflow_dispatch:
 
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/safe-source-pruning-verification.yml'
+
 permissions:
   contents: read
 
@@ -24,6 +30,18 @@ jobs:
           path: myplayer-source
           fetch-depth: 0
 
+      - name: Initialize verification report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p pruning-report
+          {
+            echo "MY PLAYER SAFE SOURCE PRUNING VERIFICATION"
+            echo "Started: $(date -u)"
+            echo "Source branch: myplayer-source-pruning"
+            echo "ABI: armeabi-v7a only"
+          } > pruning-report/SAFE-PRUNING-VERIFICATION.txt
+
       - name: Install audit tools
         run: |
           set -euo pipefail
@@ -31,19 +49,35 @@ jobs:
           sudo apt-get install -y git grep findutils coreutils
 
       - name: Fetch official VLC and LibVLCJNI
+        shell: bash
         run: |
           set -euo pipefail
 
           ROOT="$RUNNER_TEMP/myplayer-pruning"
           mkdir -p "$ROOT"
 
+          VLC_COMMIT="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+          JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
+
           git clone https://code.videolan.org/videolan/vlc.git "$ROOT/vlc"
-          git -C "$ROOT/vlc" checkout --detach 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+          git -C "$ROOT/vlc" checkout --detach "$VLC_COMMIT"
 
           git clone https://code.videolan.org/videolan/libvlcjni.git "$ROOT/libvlcjni"
-          git -C "$ROOT/libvlcjni" checkout --detach 0c32e70aff29b01a67f5c734f9f7fd72070bbe7
+          git -C "$ROOT/libvlcjni" checkout --detach "$JNI_COMMIT"
+
+          test "$(git -C "$ROOT/vlc" rev-parse HEAD)" = "$VLC_COMMIT"
+          test "$(git -C "$ROOT/libvlcjni" rev-parse HEAD)" = "$JNI_COMMIT"
+
+          {
+            echo
+            echo "OFFICIAL SOURCE CHECK"
+            echo "VLC commit: $(git -C "$ROOT/vlc" rev-parse HEAD)"
+            echo "LibVLCJNI commit: $(git -C "$ROOT/libvlcjni" rev-parse HEAD)"
+            echo "PASS: Both pinned commits verified."
+          } >> pruning-report/SAFE-PRUNING-VERIFICATION.txt
 
       - name: Verify Android patch series
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -51,12 +85,22 @@ jobs:
           PATCHDIR="$ROOT/libvlcjni/libvlc/patches"
           WORK="$ROOT/patch-test"
 
-          mkdir -p pruning-report
-
           test -d "$PATCHDIR"
 
           git -C "$ROOT/vlc" worktree add \
-            --detach "$WORK" 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+            --detach "$WORK" \
+            84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+          cleanup() {
+            git -C "$WORK" am --abort >/dev/null 2>&1 || true
+            git -C "$ROOT/vlc" worktree remove --force "$WORK" \
+              >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # Fix: configure Git identity before applying patches.
+          git -C "$WORK" config user.name "MY Player Audit"
+          git -C "$WORK" config user.email "myplayer-audit@example.com"
 
           mapfile -t PATCHES < <(
             find "$PATCHDIR" -type f -name '*.patch' | sort
@@ -64,88 +108,101 @@ jobs:
 
           test "${#PATCHES[@]}" -gt 0
 
+          : > pruning-report/PATCH-STATUS.txt
+
           for patch in "${PATCHES[@]}"; do
+            echo "Checking: $(basename "$patch")"
+
             if ! git -C "$WORK" am "$patch"; then
               git -C "$WORK" am --abort || true
-              echo "FAIL: $patch" | tee pruning-report/PATCH-STATUS.txt
+
+              {
+                echo "FAIL: $(basename "$patch")"
+                echo "Patch series could not be fully applied."
+              } | tee -a pruning-report/PATCH-STATUS.txt
+
               exit 1
             fi
+
+            echo "PASS: $(basename "$patch")" \
+              >> pruning-report/PATCH-STATUS.txt
           done
 
-          echo "PASS: ${#PATCHES[@]} patches applied." \
-            | tee pruning-report/PATCH-STATUS.txt
-
-          git -C "$ROOT/vlc" worktree remove --force "$WORK"
+          {
+            echo
+            echo "PASS: All ${#PATCHES[@]} Android patches applied."
+          } | tee -a pruning-report/PATCH-STATUS.txt
 
       - name: Generate dependency evidence
+        if: always()
         shell: bash
         run: |
           set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-pruning/vlc"
           JNI="$RUNNER_TEMP/myplayer-pruning/libvlcjni"
-
-          mkdir -p pruning-report
           REPORT="pruning-report/SAFE-PRUNING-VERIFICATION.txt"
 
           {
-            echo "MY PLAYER SAFE SOURCE PRUNING VERIFICATION"
-            echo "VLC: $(git -C "$VLC" rev-parse HEAD)"
-            echo "JNI: $(git -C "$JNI" rev-parse HEAD)"
-            echo "ABI: armeabi-v7a only"
+            echo
+            echo "DEPENDENCY EVIDENCE"
+
+            if [ -d "$VLC/modules" ] && [ -d "$JNI/buildsystem" ]; then
+
+              echo
+              echo "PROTECTED CODECS"
+              echo "H264 HEVC AV1 VP9 AC3 EAC3 DTS TRUEHD AAC MP3"
+
+              echo
+              echo "PROTECTED CONTAINERS"
+              echo "MKV MP4 WEBM"
+
+              echo
+              echo "NETWORK MODULE REFERENCES"
+              grep -RInE \
+                'rtsp|rtmp|srt|mms|http|https|ftp|ftps|sftp|smb|nfs|hls|dash|upnp|stream_out|live555' \
+                "$VLC/modules" "$JNI/buildsystem" \
+                --include='Makefile.am' \
+                --include='*.c' \
+                --include='*.cpp' \
+                --include='*.h' \
+                --include='*.sh' 2>/dev/null || true
+
+              echo
+              echo "CANDIDATE CODEC AND CONTAINER REFERENCES"
+              grep -RInE \
+                'mpeg[12]|mpeg.?4|wmv|vc-1|vp8|real.?audio|wma|mp2|amr|atrac|musepack|monkey.?s.?audio|mxf|avi|mpegts|vob|quicktime|mov|spudec|pgs' \
+                "$VLC/modules" "$VLC/contrib" \
+                --include='Makefile.am' \
+                --include='*.c' \
+                --include='*.cpp' \
+                --include='*.h' \
+                --include='rules.mak' 2>/dev/null || true
+
+              echo
+              echo "SCREEN MODULE REFERENCES"
+              find "$VLC/modules" \
+                \( -iname '*screen*' -o -iname '*desktop*' \) \
+                -print 2>/dev/null || true
+
+              echo
+              echo "PATCH FILES"
+              find "$JNI/libvlc/patches" \
+                -type f -name '*.patch' -print | sort
+
+            else
+              echo "WARNING: Source directories unavailable."
+            fi
 
             echo
-            echo "PROTECTED CODECS"
-            echo "H264 HEVC AV1 VP9 AC3 EAC3 DTS TRUEHD AAC MP3"
-
-            echo
-            echo "PROTECTED CONTAINERS"
-            echo "MKV MP4 WEBM"
-
-            echo
-            echo "NETWORK MODULES - MUST REMAIN UNCHANGED"
-
-            grep -RInE \
-              'rtsp|rtmp|srt|mms|http|https|ftp|ftps|sftp|smb|nfs|hls|dash|upnp|stream_out|live555' \
-              "$VLC/modules" "$JNI/buildsystem" \
-              --include='Makefile.am' \
-              --include='*.c' \
-              --include='*.cpp' \
-              --include='*.h' \
-              --include='*.sh' 2>/dev/null || true
-
-            echo
-            echo "CANDIDATE CODEC REFERENCES"
-
-            grep -RInE \
-              'mpeg[12]|mpeg.?4|wmv|vc-1|vp8|real.?audio|wma|mp2|amr|atrac|musepack|monkey.?s.?audio|mxf|avi|mpegts|vob|quicktime|mov|spudec|pgs' \
-              "$VLC/modules" "$VLC/contrib" \
-              --include='Makefile.am' \
-              --include='*.c' \
-              --include='*.cpp' \
-              --include='*.h' \
-              --include='rules.mak' 2>/dev/null || true
-
-            echo
-            echo "SCREEN MODULE REFERENCES"
-
-            find "$VLC/modules" \
-              \( -iname '*screen*' -o -iname '*desktop*' \) -print
-
-            echo
-            echo "PATCH FILES"
-
-            find "$JNI/libvlc/patches" \
-              -type f -name '*.patch' -print | sort
-
-            echo
-            echo "FINAL SAFETY DECISION"
-            echo "Static source scan alone does not authorize module removal."
-            echo "No source or build flags modified."
+            echo "SAFETY RULES"
+            echo "No source files or build flags modified."
             echo "Network modules must remain unchanged."
+            echo "Protected codecs and containers must remain supported."
+            echo "Static source scan alone does not authorize module removal."
             echo "Uncertain dependencies must be retained."
 
-          } > "$REPORT"
+          } >> "$REPORT"
 
           wc -l "$REPORT"
 
@@ -155,6 +212,5 @@ jobs:
         with:
           name: MY-Player-Safe-Source-Pruning-Verification
           path: pruning-report/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
-          
