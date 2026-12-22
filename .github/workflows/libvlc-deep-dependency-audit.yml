@@ -45,60 +45,74 @@ jobs:
           } > "$REPORT"
 
       
-      - name: Fetch and verify official LibVLCJNI commit
+      - 
+      - name: Fetch and verify official VLC release and Android engine
         run: |
           set -euo pipefail
 
           SRC="$RUNNER_TEMP/myplayer-audit"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-          JNI_PIN="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
 
-          cd "$SRC"
+          RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
+          ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
 
           git clone --no-checkout \
-            https://code.videolan.org/videolan/libvlcjni.git libvlcjni
+            https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
 
-          cd libvlcjni
-
-          echo "Fetching official branches and tags..."
+          cd "$SRC/vlc"
 
           git fetch --force --prune origin \
             '+refs/heads/*:refs/remotes/origin/*' \
             '+refs/tags/*:refs/tags/*'
 
-          if ! git cat-file -e "$JNI_PIN^{commit}" 2>/dev/null; then
-            echo "ERROR: Required JNI commit is not available."
+          git cat-file -e "$RELEASE^{commit}"
+          git cat-file -e "$ENGINE^{commit}"
+
+          TAG_COMMIT="$(git rev-parse 'refs/tags/3.0.24^{commit}')"
+          EXPECTED_ENGINE="$(git rev-parse "$ENGINE^{commit}")"
+
+          if [ "$TAG_COMMIT" != "$RELEASE" ]; then
+            echo "ERROR: VLC 3.0.24 release tag mismatch."
+            echo "Expected: $RELEASE"
+            echo "Actual: $TAG_COMMIT"
             exit 1
           fi
 
-          ACTUAL="$(git rev-parse "$JNI_PIN^{commit}")"
-          git checkout --detach "$ACTUAL"
+          git checkout --detach "$EXPECTED_ENGINE"
 
-          if [ "$(git rev-parse HEAD)" != "$ACTUAL" ]; then
-            echo "ERROR: JNI commit mismatch."
+          ACTUAL="$(git rev-parse HEAD)"
+
+          {
+            echo
+            echo "=== VLC ENGINE CHECKOUT DIAGNOSTIC ==="
+            echo "Expected engine: $EXPECTED_ENGINE"
+            echo "Actual checkout: $ACTUAL"
+          } >> "$REPORT"
+
+          if [ "$ACTUAL" != "$EXPECTED_ENGINE" ]; then
+            echo "ERROR: Android engine checkout mismatch."
             exit 1
           fi
 
           {
             echo
-            echo "=== OFFICIAL LIBVLCJNI ==="
-            git remote -v
-            git log -1 --format=fuller
-            echo "EXPECTED JNI: $JNI_PIN"
-            echo "ACTUAL JNI: $ACTUAL"
-            echo "JNI PIN VERIFIED: PASS"
-          } >> "$REPORT"
+            echo "=== VLC RELEASE AND ANDROID ENGINE ==="
+            echo "Official VLC 3.0.24 tag commit: $TAG_COMMIT"
+            echo "Android engine commit: $ACTUAL"
 
+            if git merge-base --is-ancestor "$RELEASE" "$ACTUAL"; then
+              echo "PASS: Release is an ancestor of Android engine."
+              echo "Commits after release:"
+              git rev-list --count "$RELEASE..$ACTUAL"
+            else
+              echo "UNKNOWN: Release ancestry not confirmed."
+            fi
 
-          {
             echo
-            echo "=== OFFICIAL LIBVLCJNI ==="
-            git remote -v
+            echo "=== ACTUAL CHECKED OUT SOURCE ==="
             git log -1 --format=fuller
-            echo "EXPECTED JNI: $JNI_PIN"
-            echo "ACTUAL JNI: $ACTUAL"
-            echo "JNI PIN VERIFIED: PASS"
           } >> "$REPORT"
+
 
       - name: Verify Android engine pin in LibVLCJNI
         run: |
