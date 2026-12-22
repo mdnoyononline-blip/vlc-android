@@ -1,0 +1,141 @@
+name: MY Player - ARMv7 Audio Decoder Fallback Verification
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/armv7-audio-decoder-fallback-verification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-audio-decoder-fallback-audit
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Inspect Official LibVLC Audio Build Configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout MY Player branch
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+
+      - name: Prepare audit directory
+        run: mkdir -p audit/audio-decoder-fallback
+
+      - name: Fetch exact official LibVLCJNI commit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPO="https://code.videolan.org/videolan/libvlcjni.git"
+          SHA="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
+
+          git init audit/audio-decoder-fallback/libvlcjni
+          git -C audit/audio-decoder-fallback/libvlcjni remote add origin "$REPO"
+          git -C audit/audio-decoder-fallback/libvlcjni fetch --depth=1 origin "$SHA"
+          git -C audit/audio-decoder-fallback/libvlcjni checkout --detach FETCH_HEAD
+
+          ACTUAL="$(git -C audit/audio-decoder-fallback/libvlcjni rev-parse HEAD)"
+          test "$ACTUAL" = "$SHA"
+
+          echo "LIBVLCJNI_COMMIT=$ACTUAL" >> "$GITHUB_ENV"
+
+      - name: Fetch exact official VLC engine commit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPO="https://code.videolan.org/videolan/vlc.git"
+          SHA="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+
+          git init audit/audio-decoder-fallback/vlc
+          git -C audit/audio-decoder-fallback/vlc remote add origin "$REPO"
+          git -C audit/audio-decoder-fallback/vlc fetch --depth=1 origin "$SHA"
+          git -C audit/audio-decoder-fallback/vlc checkout --detach FETCH_HEAD
+
+          ACTUAL="$(git -C audit/audio-decoder-fallback/vlc rev-parse HEAD)"
+          test "$ACTUAL" = "$SHA"
+
+          echo "VLC_COMMIT=$ACTUAL" >> "$GITHUB_ENV"
+
+      - name: Inspect audio decoder build flags
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JNI="audit/audio-decoder-fallback/libvlcjni"
+          VLC="audit/audio-decoder-fallback/vlc"
+          REPORT="audit/audio-decoder-fallback/audio-decoder-report.txt"
+
+          {
+            echo "MY PLAYER AUDIO DECODER FALLBACK AUDIT"
+            echo "======================================"
+            echo
+            echo "LibVLCJNI commit: $LIBVLCJNI_COMMIT"
+            echo "VLC engine commit: $VLC_COMMIT"
+            echo "Target ABI: armeabi-v7a (VLC architecture: arm)"
+            echo
+            echo "1. EXPECTED BUILD SCRIPT"
+            echo "------------------------"
+
+            if [ -f "$JNI/buildsystem/compile-libvlc.sh" ]; then
+              echo "FOUND: buildsystem/compile-libvlc.sh"
+              echo
+              echo "Relevant build script lines:"
+              grep -nEi \
+                'EXTRA_PARAMS|CONFIG_ARGS|EXTRA_BUILD_FLAGS|disable-(dca|mad|faad|faad2)|enable-(dca|mad|faad|faad2)|configure|contrib' \
+                "$JNI/buildsystem/compile-libvlc.sh" || true
+            else
+              echo "NOT FOUND: buildsystem/compile-libvlc.sh"
+              echo "Pinned LibVLCJNI tree:"
+              git -C "$JNI" ls-tree -r --name-only HEAD | grep -Ei 'compile-libvlc|build-libvlc|buildsystem' || true
+            fi
+
+            echo
+            echo "2. AUDIO FLAG REFERENCES IN LIBVLCJNI"
+            echo "-------------------------------------"
+
+            git -C "$JNI" grep -nEi \
+              -- '--disable-(dca|mad|faad|faad2)|--enable-(dca|mad|faad|faad2)|EXTRA_PARAMS|CONFIG_ARGS|EXTRA_BUILD_FLAGS|mpg123|libmad|libdca|faad' \
+              HEAD -- ':!*.png' ':!*.jpg' || true
+
+            echo
+            echo "3. AUDIO FLAG REFERENCES IN VLC ENGINE"
+            echo "---------------------------------------"
+
+            git -C "$VLC" grep -nEi \
+              -- '--disable-(dca|mad|faad|faad2)|--enable-(dca|mad|faad|faad2)|mpg123|libmad|libdca|faad|MODULES' \
+              HEAD -- configure.ac modules/codec contrib/src || true
+
+            echo
+            echo "4. IMPORTANT INTERPRETATION"
+            echo "---------------------------"
+            echo "A text match alone does NOT prove that a decoder is disabled."
+            echo "A configure option must be traced to the actual build invocation."
+            echo "Module availability and dependency relationships require separate verification."
+            echo "No source files or network modules were modified by this audit."
+            echo
+            echo "5. REQUIRED AUDIO PLAYBACK"
+            echo "--------------------------"
+            echo "DTS, MP3 and AAC must remain available."
+            echo "No decoder will be removed based only on grep results."
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+      - name: Upload audio decoder audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Audio-Decoder-Fallback-Audit
+          path: audit/audio-decoder-fallback/
+          if-no-files-found: error
+          retention-days: 30
