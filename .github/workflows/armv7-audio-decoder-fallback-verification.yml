@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
 
           REPO="https://code.videolan.org/videolan/libvlcjni.git"
-          SHA="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
+          SHA="0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
 
           git init audit/audio-decoder-fallback/libvlcjni
           git -C audit/audio-decoder-fallback/libvlcjni remote add origin "$REPO"
