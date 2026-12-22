@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: myplayer-deep-dependency-audit
+  cancel-in-progress: false
+
 jobs:
   deep-audit:
     name: Deep Codec Network and Patch Audit
@@ -22,6 +26,7 @@ jobs:
 
       - name: Install audit tools
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y git grep findutils coreutils
 
@@ -44,7 +49,7 @@ jobs:
             echo "No source or build configuration changes authorized."
           } > "$REPORT"
 
-      - name: Fetch official VLC and LibVLCJNI sources
+      - name: Fetch and verify official VLC and LibVLCJNI sources
         run: |
           set -euo pipefail
 
@@ -54,6 +59,8 @@ jobs:
           RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
           ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
           JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
+
+          echo "Fetching official VLC source..."
 
           git clone --no-checkout \
             https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
@@ -85,6 +92,8 @@ jobs:
             exit 1
           fi
 
+          echo "Fetching official LibVLCJNI source..."
+
           git clone --no-checkout \
             https://code.videolan.org/videolan/libvlcjni.git "$SRC/libvlcjni"
 
@@ -92,13 +101,21 @@ jobs:
             '+refs/heads/*:refs/remotes/origin/*' \
             '+refs/tags/*:refs/tags/*'
 
-          git -C "$SRC/libvlcjni" cat-file -e "$JNI_COMMIT^{commit}"
-          git -C "$SRC/libvlcjni" checkout --detach "$JNI_COMMIT"
+          RESOLVED_JNI="$(
+            git -C "$SRC/libvlcjni" rev-parse \
+              "$JNI_COMMIT^{commit}"
+          )"
 
-          ACTUAL_JNI="$(git -C "$SRC/libvlcjni" rev-parse HEAD)"
+          git -C "$SRC/libvlcjni" checkout --detach "$RESOLVED_JNI"
 
-          if [ "$ACTUAL_JNI" != "$JNI_COMMIT" ]; then
+          ACTUAL_JNI="$(
+            git -C "$SRC/libvlcjni" rev-parse HEAD
+          )"
+
+          if [ "$ACTUAL_JNI" != "$RESOLVED_JNI" ]; then
             echo "ERROR: LibVLCJNI checkout mismatch."
+            echo "Resolved: $RESOLVED_JNI"
+            echo "Actual: $ACTUAL_JNI"
             exit 1
           fi
 
@@ -107,6 +124,7 @@ jobs:
             echo "=== OFFICIAL VLC RELEASE ==="
             echo "VLC 3.0.24 tag commit: $TAG_COMMIT"
             echo "Expected release: $RELEASE"
+            echo "PASS: VLC release tag verified."
 
             echo
             echo "=== ANDROID VLC ENGINE ==="
@@ -125,8 +143,10 @@ jobs:
 
             echo
             echo "=== LIBVLCJNI SOURCE ==="
-            echo "Expected JNI: $JNI_COMMIT"
-            echo "Actual JNI: $ACTUAL_JNI"
+            echo "Provided commit prefix: $JNI_COMMIT"
+            echo "Resolved full commit: $RESOLVED_JNI"
+            echo "Actual checkout: $ACTUAL_JNI"
+            echo "PASS: LibVLCJNI checkout verified."
 
             echo
             echo "=== ACTUAL VLC ENGINE COMMIT ==="
@@ -172,7 +192,7 @@ jobs:
         id: patches
         continue-on-error: true
         run: |
-          set +e
+          set -uo pipefail
 
           SRC="$RUNNER_TEMP/myplayer-audit"
           JNI="$SRC/libvlcjni"
@@ -206,9 +226,12 @@ jobs:
           fi
 
           test_patch_set() {
-            LABEL="$1"
-            BASE="$2"
-            DEST="$SRC/test-$LABEL"
+            local LABEL="$1"
+            local BASE="$2"
+            local DEST="$SRC/test-$LABEL"
+            local APPLIED=0
+            local FAILED=0
+            local PATCH
 
             rm -rf "$DEST"
 
@@ -217,9 +240,6 @@ jobs:
               echo "RESULT: UNKNOWN - checkout failed: $LABEL" >> "$REPORT"
               return 1
             fi
-
-            APPLIED=0
-            FAILED=0
 
             for PATCH in "${PATCHES[@]}"; do
               if git -C "$DEST" am "$PATCH" >> "$REPORT" 2>&1; then
@@ -270,7 +290,7 @@ jobs:
 
       - name: Inspect FFmpeg contrib rules
         run: |
-          set +e
+          set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-audit/vlc"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -282,20 +302,20 @@ jobs:
 
           find "$VLC/contrib/src" -type f \
             -path '*/ffmpeg/*' -print \
-            >> "$REPORT" 2>&1
+            >> "$REPORT" 2>&1 || true
 
           find "$VLC/contrib/src" -type f \
             -path '*/ffmpeg/*' \
             -exec grep -nEi \
             'version|url|sha|hash|configure|enable|disable|avcodec|avformat|decoder|hevc|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
-            {} \; >> "$REPORT" 2>&1
+            {} \; >> "$REPORT" 2>&1 || true
 
           echo "Source rules alone do not establish final decoder inclusion." \
             >> "$REPORT"
 
       - name: Audit FFmpeg decoder and codec dependencies
         run: |
-          set +e
+          set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-audit/vlc"
           JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
@@ -348,7 +368,7 @@ jobs:
 
       - name: Inspect codec plugin registration
         run: |
-          set +e
+          set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-audit/vlc"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -374,7 +394,7 @@ jobs:
 
       - name: Inspect Android codec and network flags
         run: |
-          set +e
+          set -euo pipefail
 
           JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -403,7 +423,7 @@ jobs:
 
       - name: Inspect VLC network module dependencies
         run: |
-          set +e
+          set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-audit/vlc"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -423,7 +443,7 @@ jobs:
 
       - name: Audit container modules and dependencies
         run: |
-          set +e
+          set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-audit/vlc"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -457,7 +477,7 @@ jobs:
 
       - name: Audit PGS and VobSub subtitle dependencies
         run: |
-          set +e
+          set -euo pipefail
 
           VLC="$RUNNER_TEMP/myplayer-audit/vlc"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -494,7 +514,7 @@ jobs:
 
       - name: Inspect ABI and native build packaging
         run: |
-          set +e
+          set -euo pipefail
 
           JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
@@ -518,12 +538,24 @@ jobs:
       - name: Verify MY Player source is unchanged
         if: always()
         run: |
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+          SOURCE="$GITHUB_WORKSPACE/myplayer-source"
 
           {
             echo
             echo "=== MY PLAYER REPOSITORY SAFETY ==="
-            git -C "$GITHUB_WORKSPACE/myplayer-source" status --short
+
+            if [ -d "$SOURCE/.git" ]; then
+              git -C "$SOURCE" status --short || true
+              echo
+              echo "Source branch commit:"
+              git -C "$SOURCE" rev-parse HEAD || true
+            else
+              echo "WARNING: Source checkout directory not found."
+            fi
+
             echo
             echo "This workflow is intended to be read-only."
             echo "External source repositories are stored outside workspace."
@@ -532,7 +564,15 @@ jobs:
       - name: Generate final safety decision
         if: always()
         run: |
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          mkdir -p "$(dirname "$REPORT")"
+
+          if [ ! -f "$REPORT" ]; then
+            touch "$REPORT"
+          fi
 
           {
             echo
@@ -571,6 +611,10 @@ jobs:
             echo
             echo "Priority:"
             echo "Playback Compatibility > Network Compatibility > Stability > APK Size"
+            echo
+            echo "IMPORTANT:"
+            echo "This audit is source inspection, not proof of final binary contents."
+            echo "Any proposed pruning requires separate dependency and build verification."
           } >> "$REPORT"
 
           cat "$REPORT"
