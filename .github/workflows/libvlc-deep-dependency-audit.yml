@@ -1,614 +1,629 @@
 name: MY Player - Deep Dependency Audit
 
 on:
-workflow_dispatch:
+  workflow_dispatch:
 
 permissions:
-contents: read
+  contents: read
 
 concurrency:
-group: myplayer-deep-dependency-audit
-cancel-in-progress: false
+  group: myplayer-deep-dependency-audit
+  cancel-in-progress: false
 
 jobs:
-deep-audit:
-name: Deep Codec Network and Patch Audit
-runs-on: ubuntu-latest
-timeout-minutes: 90
+  deep-audit:
+    name: Deep Codec Network and Patch Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
 
-steps:
-  - name: Checkout MY Player source branch
-    uses: actions/checkout@v4
-    with:
-      ref: myplayer-source-pruning
-      fetch-depth: 0
-      path: myplayer-source
+    steps:
+      - name: Checkout MY Player source branch
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 0
+          path: myplayer-source
 
-  - name: Install audit tools
-    run: |
-      set -euo pipefail
-      sudo apt-get update
-      sudo apt-get install -y git grep findutils coreutils
+      - name: Install audit tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y git grep findutils coreutils
 
-  - name: Prepare isolated audit workspace
-    run: |
-      set -euo pipefail
+      - name: Prepare isolated audit workspace
+        run: |
+          set -euo pipefail
 
-      mkdir -p "$RUNNER_TEMP/myplayer-audit"
-      mkdir -p "$GITHUB_WORKSPACE/audit-report"
+          mkdir -p "$RUNNER_TEMP/myplayer-audit"
+          mkdir -p "$GITHUB_WORKSPACE/audit-report"
 
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
 
-      {
-        echo "MY PLAYER DEEP DEPENDENCY AUDIT"
-        echo "Date: $(date -u)"
-        echo "Branch: myplayer-source-pruning"
-        echo "Mode: READ ONLY"
-        echo "Target ABI: armeabi-v7a only"
-        echo "Network modules: protected and unchanged"
-        echo "No source or build configuration changes authorized."
-      } > "$REPORT"
+          {
+            echo "MY PLAYER DEEP DEPENDENCY AUDIT"
+            echo "Date: $(date -u)"
+            echo "Branch: myplayer-source-pruning"
+            echo "Mode: READ ONLY"
+            echo "Target ABI: armeabi-v7a only"
+            echo "Network modules: protected and unchanged"
+            echo "No source or build configuration changes authorized."
+          } > "$REPORT"
 
-  - name: Fetch and verify official VLC and LibVLCJNI sources
-    run: |
-      set -euo pipefail
+      - name: Fetch and verify official VLC and LibVLCJNI sources
+        run: |
+          set -euo pipefail
 
-      SRC="$RUNNER_TEMP/myplayer-audit"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+          SRC="$RUNNER_TEMP/myplayer-audit"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
 
-      RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
-      ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
-      JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
+          RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
+          ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+          JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
 
-      echo "Fetching official VLC source..."
+          echo "Fetching official VLC source..."
 
-      git clone --no-checkout \
-        https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
+          git clone --no-checkout \
+            https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
 
-      git -C "$SRC/vlc" fetch --force --prune origin \
-        '+refs/heads/*:refs/remotes/origin/*' \
-        '+refs/tags/*:refs/tags/*'
+          git -C "$SRC/vlc" fetch --force --prune origin \
+            '+refs/heads/*:refs/remotes/origin/*' \
+            '+refs/tags/*:refs/tags/*'
 
-      git -C "$SRC/vlc" cat-file -e "$RELEASE^{commit}"
-      git -C "$SRC/vlc" cat-file -e "$ENGINE^{commit}"
+          git -C "$SRC/vlc" cat-file -e "$RELEASE^{commit}"
+          git -C "$SRC/vlc" cat-file -e "$ENGINE^{commit}"
 
-      TAG_COMMIT="$(
-        git -C "$SRC/vlc" rev-parse 'refs/tags/3.0.24^{commit}'
-      )"
+          TAG_COMMIT="$(
+            git -C "$SRC/vlc" rev-parse 'refs/tags/3.0.24^{commit}'
+          )"
 
-      if [ "$TAG_COMMIT" != "$RELEASE" ]; then
-        echo "ERROR: VLC 3.0.24 release tag mismatch."
-        echo "Expected: $RELEASE"
-        echo "Actual: $TAG_COMMIT"
-        exit 1
-      fi
-
-      git -C "$SRC/vlc" checkout --detach "$ENGINE"
-
-      ACTUAL_ENGINE="$(git -C "$SRC/vlc" rev-parse HEAD)"
-
-      if [ "$ACTUAL_ENGINE" != "$ENGINE" ]; then
-        echo "ERROR: Android engine checkout mismatch."
-        exit 1
-      fi
-
-      echo "Fetching official LibVLCJNI source..."
-
-      git clone --no-checkout \
-        https://code.videolan.org/videolan/libvlcjni.git "$SRC/libvlcjni"
-
-      git -C "$SRC/libvlcjni" fetch --force --prune origin \
-        '+refs/heads/*:refs/remotes/origin/*' \
-        '+refs/tags/*:refs/tags/*'
-
-      # Resolve the supplied commit prefix to its complete SHA.
-      RESOLVED_JNI="$(
-        git -C "$SRC/libvlcjni" rev-parse \
-          "$JNI_COMMIT^{commit}"
-      )"
-
-      git -C "$SRC/libvlcjni" checkout --detach "$RESOLVED_JNI"
-
-      ACTUAL_JNI="$(
-        git -C "$SRC/libvlcjni" rev-parse HEAD
-      )"
-
-      if [ "$ACTUAL_JNI" != "$RESOLVED_JNI" ]; then
-        echo "ERROR: LibVLCJNI checkout mismatch."
-        echo "Resolved: $RESOLVED_JNI"
-        echo "Actual: $ACTUAL_JNI"
-        exit 1
-      fi
-
-      {
-        echo
-        echo "=== OFFICIAL VLC RELEASE ==="
-        echo "VLC 3.0.24 tag commit: $TAG_COMMIT"
-        echo "Expected release: $RELEASE"
-        echo "PASS: VLC release tag verified."
-
-        echo
-        echo "=== ANDROID VLC ENGINE ==="
-        echo "Expected engine: $ENGINE"
-        echo "Actual engine: $ACTUAL_ENGINE"
-
-        if git -C "$SRC/vlc" merge-base --is-ancestor \
-          "$RELEASE" "$ACTUAL_ENGINE"; then
-          echo "PASS: Release is an ancestor of Android engine."
-          echo "Commits after release:"
-          git -C "$SRC/vlc" rev-list --count \
-            "$RELEASE..$ACTUAL_ENGINE"
-        else
-          echo "UNKNOWN: Release ancestry not confirmed."
-        fi
-
-        echo
-        echo "=== LIBVLCJNI SOURCE ==="
-        echo "Provided commit prefix: $JNI_COMMIT"
-        echo "Resolved full commit: $RESOLVED_JNI"
-        echo "Actual checkout: $ACTUAL_JNI"
-        echo "PASS: LibVLCJNI checkout verified."
-
-        echo
-        echo "=== ACTUAL VLC ENGINE COMMIT ==="
-        git -C "$SRC/vlc" log -1 --format=fuller
-
-        echo
-        echo "=== ACTUAL LIBVLCJNI COMMIT ==="
-        git -C "$SRC/libvlcjni" log -1 --format=fuller
-      } >> "$REPORT"
-
-  - name: Verify Android engine pin in LibVLCJNI
-    run: |
-      set -euo pipefail
-
-      JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
-      SCRIPT="$JNI/buildsystem/get-vlc.sh"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      EXPECTED="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
-
-      {
-        echo
-        echo "=== LIBVLCJNI ANDROID ENGINE PIN ==="
-      } >> "$REPORT"
-
-      if [ ! -f "$SCRIPT" ]; then
-        echo "FAIL: get-vlc.sh not found." >> "$REPORT"
-        exit 1
-      fi
-
-      if grep -Fq "$EXPECTED" "$SCRIPT"; then
-        echo "PASS: Expected Android engine pin confirmed." >> "$REPORT"
-      else
-        echo "FAIL: Expected engine pin not confirmed." >> "$REPORT"
-        exit 1
-      fi
-
-      grep -nE \
-        'VLC_TESTED_HASH|VLC_BRANCH|VLC_REPOSITORY' \
-        "$SCRIPT" >> "$REPORT" 2>&1 || true
-
-  - name: Verify Android patches against both revisions
-    id: patches
-    continue-on-error: true
-    run: |
-      set -uo pipefail
-
-      SRC="$RUNNER_TEMP/myplayer-audit"
-      JNI="$SRC/libvlcjni"
-      VLC="$SRC/vlc"
-      PATCHDIR="$JNI/libvlc/patches"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      git config --global user.name "MY Player Audit"
-      git config --global user.email "audit@example.invalid"
-
-      {
-        echo
-        echo "=== ANDROID PATCH COMPATIBILITY ==="
-        echo "Patch directory: $PATCHDIR"
-      } >> "$REPORT"
-
-      if [ ! -d "$PATCHDIR" ]; then
-        echo "UNKNOWN: Patch directory not found." >> "$REPORT"
-        exit 1
-      fi
-
-      mapfile -t PATCHES < <(
-        find "$PATCHDIR" -type f -name '*.patch' | sort
-      )
-
-      echo "Patch files found: ${#PATCHES[@]}" >> "$REPORT"
-
-      if [ "${#PATCHES[@]}" -eq 0 ]; then
-        echo "UNKNOWN: No patch files found." >> "$REPORT"
-        exit 1
-      fi
-
-      test_patch_set() {
-        local LABEL="$1"
-        local BASE="$2"
-        local DEST="$SRC/test-$LABEL"
-        local APPLIED=0
-        local FAILED=0
-        local PATCH
-
-        rm -rf "$DEST"
-
-        if ! git -C "$VLC" worktree add \
-          --detach "$DEST" "$BASE" >> "$REPORT" 2>&1; then
-          echo "RESULT: UNKNOWN - checkout failed: $LABEL" >> "$REPORT"
-          return 1
-        fi
-
-        for PATCH in "${PATCHES[@]}"; do
-          if git -C "$DEST" am "$PATCH" >> "$REPORT" 2>&1; then
-            APPLIED=$((APPLIED + 1))
-          else
-            FAILED=$((FAILED + 1))
-            git -C "$DEST" am --abort >/dev/null 2>&1 || true
-            break
+          if [ "$TAG_COMMIT" != "$RELEASE" ]; then
+            echo "ERROR: VLC 3.0.24 release tag mismatch."
+            echo "Expected: $RELEASE"
+            echo "Actual: $TAG_COMMIT"
+            exit 1
           fi
-        done
-
-        {
-          echo
-          echo "Patch test: $LABEL"
-          echo "Applied: $APPLIED"
-          echo "Failed: $FAILED"
-        } >> "$REPORT"
-
-        if [ "$FAILED" -eq 0 ] && \
-           [ "$APPLIED" -eq "${#PATCHES[@]}" ]; then
-          echo "RESULT: PASS" >> "$REPORT"
-          RESULT=0
-        else
-          echo "RESULT: FAIL - REVIEW REQUIRED" >> "$REPORT"
-          RESULT=1
-        fi
-
-        git -C "$VLC" worktree remove --force "$DEST" \
-          >/dev/null 2>&1 || true
-
-        return "$RESULT"
-      }
-
-      RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
-      ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
-
-      test_patch_set "release-3024" "$RELEASE"
-      RELEASE_STATUS=$?
-
-      test_patch_set "android-engine" "$ENGINE"
-      ENGINE_STATUS=$?
-
-      {
-        echo
-        echo "Release patch test exit: $RELEASE_STATUS"
-        echo "Engine patch test exit: $ENGINE_STATUS"
-      } >> "$REPORT"
-
-  - name: Inspect FFmpeg contrib rules
-    run: |
-      set -euo pipefail
-
-      VLC="$RUNNER_TEMP/myplayer-audit/vlc"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== FFMPEG CONTRIB RULES ==="
-      } >> "$REPORT"
-
-      find "$VLC/contrib/src" -type f \
-        -path '*/ffmpeg/*' -print \
-        >> "$REPORT" 2>&1 || true
-
-      find "$VLC/contrib/src" -type f \
-        -path '*/ffmpeg/*' \
-        -exec grep -nEi \
-        'version|url|sha|hash|configure|enable|disable|avcodec|avformat|decoder|hevc|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
-        {} \; >> "$REPORT" 2>&1 || true
-
-      echo "Source rules alone do not establish final decoder inclusion." \
-        >> "$REPORT"
-
-  - name: Audit FFmpeg decoder and codec dependencies
-    run: |
-      set -euo pipefail
-
-      VLC="$RUNNER_TEMP/myplayer-audit/vlc"
-      JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== FFMPEG DECODER AND CODEC DEPENDENCY AUDIT ==="
-        echo "Required video: H.264, HEVC Main/Main10, AV1, VP9"
-        echo "Required audio: AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
-        echo "Candidate video: MPEG-1, MPEG-2/H.262, MPEG-4 Part 2, WMV, VC-1, VP8"
-        echo "Candidate audio: RealAudio, WMA, MP2, AMR, ATRAC, Musepack, Monkey's Audio"
-      } >> "$REPORT"
-
-      echo >> "$REPORT"
-      echo "--- FFmpeg decoder identifiers ---" >> "$REPORT"
-
-      git -C "$VLC" grep -nEi \
-        'AV_CODEC_ID_(H264|HEVC|AV1|VP9|VP8|MPEG[124]VIDEO|WMV[123]|VC1|AC3|EAC3|DTS|TRUEHD|AAC|MP[123]|AMR|ATRAC|WMA|APE|MUSEPACK|REAL)' \
-        HEAD -- modules contrib >> "$REPORT" 2>&1 || true
-
-      echo >> "$REPORT"
-      echo "--- FFmpeg build and configure flags ---" >> "$REPORT"
-
-      grep -RInEi \
-        --exclude-dir=.git \
-        'enable-avcodec|disable-avcodec|enable-avformat|disable-avformat|disable-decoder|enable-decoder|disable-mpeg2|ffmpeg' \
-        "$JNI/buildsystem" "$JNI" \
-        >> "$REPORT" 2>&1 || true
-
-      echo >> "$REPORT"
-      echo "--- VLC codec module registration ---" >> "$REPORT"
-
-      git -C "$VLC" grep -nEi \
-        'avcodec|mpeg2|mpeg4|hevc|h264|av1|vp9|vp8|wmv|vc.?1|truehd|eac3|dca|ac3|aac|mp3|wma|amr|atrac|musepack|monkey.?audio|realaudio' \
-        HEAD -- modules/codec modules/demux \
-        >> "$REPORT" 2>&1 || true
-
-      {
-        echo
-        echo "AAC RULE:"
-        echo "MPEG AAC Audio belongs to the AAC family. AAC must remain."
-        echo
-        echo "MPEG RULE:"
-        echo "MPEG-2/H.262 is not MPEG-H Part 2/HEVC."
-        echo "Removing MPEG-2 must never disable HEVC."
-        echo
-        echo "Source references do not prove final binary inclusion."
-      } >> "$REPORT"
-
-  - name: Inspect codec plugin registration
-    run: |
-      set -euo pipefail
-
-      VLC="$RUNNER_TEMP/myplayer-audit/vlc"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== CODEC PLUGIN REGISTRATION ==="
-      } >> "$REPORT"
-
-      find "$VLC/modules" -type f \
-        \( -name 'Makefile.am' -o -name 'modules.am' \
-           -o -name '*.c' -o -name '*.h' \) \
-        -exec grep -nHiE \
-        'avcodec|matroska|mp4|hevc|h264|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
-        {} \; >> "$REPORT" 2>&1 || true
-
-      git -C "$VLC" grep -nEi \
-        'avcodec_plugin|vlc_entry.*avcodec|set_callbacks|avcodec_register' \
-        HEAD -- modules >> "$REPORT" 2>&1 || true
-
-      echo "Registration references are not proof of final binary inclusion." \
-        >> "$REPORT"
-
-  - name: Inspect Android codec and network flags
-    run: |
-      set -euo pipefail
-
-      JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== ANDROID BUILD FLAGS - READ ONLY ==="
-      } >> "$REPORT"
-
-      grep -RInE \
-        --exclude-dir=.git \
-        -- '--enable-avcodec|--disable-avcodec|--enable-avformat|--disable-avformat|--enable-matroska|--enable-vpx|--enable-smb2|--enable-nfs|--enable-upnp|--enable-live555|--disable-live555|--disable-a52|--disable-dca|--disable-srt|--enable-srt' \
-        "$JNI" >> "$REPORT" 2>&1 || true
-
-      {
-        echo
-        echo "=== NETWORK DEPENDENCY REFERENCES - READ ONLY ==="
-      } >> "$REPORT"
-
-      grep -RInEi \
-        --exclude-dir=.git \
-        'live555|libssh2|openssl|libdsm|smb2|nfs|upnp|srt|rtmp|rtsp|ftp|http|davs|dash|hls|stream_out|stream_filter' \
-        "$JNI" >> "$REPORT" 2>&1 || true
-
-      echo "No network flags or modules were modified." >> "$REPORT"
-
-  - name: Inspect VLC network module dependencies
-    run: |
-      set -euo pipefail
-
-      VLC="$RUNNER_TEMP/myplayer-audit/vlc"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== VLC NETWORK MODULE DEPENDENCY MAP ==="
-      } >> "$REPORT"
-
-      git -C "$VLC" grep -nEi \
-        'live555|libssh2|openssl|libdsm|smb2|nfs|upnp|srt|rtmp|rtsp|ftp|http|stream_out|stream_filter|vlc_module_begin' \
-        HEAD -- modules configure.ac contrib/src \
-        >> "$REPORT" 2>&1 || true
-
-      echo "Network feature availability requires dependency and build verification." \
-        >> "$REPORT"
-
-  - name: Audit container modules and dependencies
-    run: |
-      set -euo pipefail
-
-      VLC="$RUNNER_TEMP/myplayer-audit/vlc"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== CONTAINER MODULE AUDIT ==="
-        echo "Required: MKV/Matroska, MP4, WebM"
-        echo "Candidates: MOV, MXF, TS/M2TS/MTS, VOB, AVI"
-      } >> "$REPORT"
-
-      echo >> "$REPORT"
-      echo "--- Container source references ---" >> "$REPORT"
-
-      git -C "$VLC" grep -nEi \
-        'matroska|webm|mp4|mov|mxf|mpeg.?ts|ts.?demux|vob|avi' \
-        HEAD -- modules/demux modules/mux \
-        >> "$REPORT" 2>&1 || true
-
-      echo >> "$REPORT"
-      echo "--- Container build declarations ---" >> "$REPORT"
-
-      find "$VLC/modules" -type f \
-        \( -name 'Makefile.am' -o -name 'modules.am' \) \
-        -exec grep -nHiE \
-        'matroska|webm|mp4|mov|mxf|mpeg.?ts|vob|avi' \
-        {} \; >> "$REPORT" 2>&1 || true
-
-      echo "Container references alone do not prove final module inclusion." \
-        >> "$REPORT"
-
-  - name: Audit PGS and VobSub subtitle dependencies
-    run: |
-      set -euo pipefail
-
-      VLC="$RUNNER_TEMP/myplayer-audit/vlc"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== PGS AND VOBSUB SUBTITLE AUDIT ==="
-        echo "Candidates: PGS/HDMV and VobSub/DVD SPU"
-      } >> "$REPORT"
-
-      echo >> "$REPORT"
-      echo "--- Subtitle decoder references ---" >> "$REPORT"
-
-      git -C "$VLC" grep -nEi \
-        'pgs|hdmv|spudec|vobsub|dvd.?sub|subtitle|bluray|blu.?ray|AV_CODEC_ID_HDMV_PGS_SUBTITLE' \
-        HEAD -- modules contrib/src \
-        >> "$REPORT" 2>&1 || true
-
-      echo >> "$REPORT"
-      echo "--- Subtitle module build declarations ---" >> "$REPORT"
-
-      find "$VLC/modules" -type f \
-        \( -name 'Makefile.am' -o -name 'modules.am' \) \
-        -exec grep -nHiE \
-        'pgs|hdmv|spudec|vobsub|subtitle|bluray|dvd' \
-        {} \; >> "$REPORT" 2>&1 || true
-
-      {
-        echo
-        echo "PGS/VobSub removal is NOT authorized by source scan alone."
-        echo "Shared decoder dependencies require further verification."
-        echo "HEVC playback must remain unaffected."
-      } >> "$REPORT"
-
-  - name: Inspect ABI and native build packaging
-    run: |
-      set -euo pipefail
-
-      JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== ANDROID ABI AND NATIVE PACKAGING ==="
-        echo "Current target: armeabi-v7a only"
-        echo "arm64-v8a: postponed"
-      } >> "$REPORT"
-
-      grep -RInE \
-        --exclude-dir=.git \
-        'arm64-v8a|armeabi-v7a|ANDROID_ABI|APP_ABI|jniLibs|libvlc\.so|libvlcjni|libavcodec|libavformat' \
-        "$JNI" >> "$REPORT" 2>&1 || true
-
-      echo "No APK/AAR was built by this audit." >> "$REPORT"
-      echo "Final ABI and native inclusion require build artifact verification." \
-        >> "$REPORT"
-
-  - name: Verify MY Player source is unchanged
-    if: always()
-    run: |
-      set -euo pipefail
-
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "=== MY PLAYER REPOSITORY SAFETY ==="
-        git -C "$GITHUB_WORKSPACE/myplayer-source" status --short
-        echo
-        echo "This workflow is intended to be read-only."
-        echo "External source repositories are stored outside workspace."
-      } >> "$REPORT"
-
-  - name: Generate final safety decision
-    if: always()
-    run: |
-      set -euo pipefail
-
-      REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-      {
-        echo
-        echo "========================================"
-        echo "FINAL SAFETY DECISION"
-        echo "========================================"
-        echo
-        echo "UNKNOWN = KEEP"
-        echo "UNCERTAIN DEPENDENCY = KEEP"
-        echo "NO MODULE REMOVAL AUTHORIZED BY SOURCE SCAN ALONE"
-        echo "NO BUILD FLAG CHANGE AUTHORIZED"
-        echo "NO SOURCE PATCH CHANGE AUTHORIZED"
-        echo "NETWORK MODULES MUST REMAIN UNCHANGED"
-        echo
-        echo "Required video:"
-        echo "H.264, HEVC Main/Main10, AV1, VP9"
-        echo
-        echo "Required audio:"
-        echo "AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
-        echo
-        echo "Required containers:"
-        echo "MKV, MP4, WebM"
-        echo
-        echo "AAC: MPEG AAC Audio belongs to the AAC family; keep AAC."
-        echo "MPEG-2/H.262 is distinct from MPEG-H Part 2/HEVC."
-        echo
-        echo "PGS and VobSub remain protected."
-        echo
-        echo "Required network protocols:"
-        echo "RTSP, RTMP, SRT, MMS, HTTP, HTTPS"
-        echo "UDP, RTP, FTP, FTPS, SFTP, SMB2, NFS"
-        echo "HLS, DASH, UPnP/DLNA"
-        echo
-        echo "Current ABI: armeabi-v7a only"
-        echo "arm64-v8a: postponed"
-        echo
-        echo "Priority:"
-        echo "Playback Compatibility > Network Compatibility > Stability > APK Size"
-        echo
-        echo "IMPORTANT:"
-        echo "This audit is source inspection, not proof of final binary contents."
-        echo "Any proposed pruning requires separate dependency and build verification."
-      } >> "$REPORT"
-
-      cat "$REPORT"
-
-  - name: Upload complete audit report
-    if: always()
-    uses: actions/upload-artifact@v4
-    with:
-      name: MY-Player-Deep-Dependency-Audit
-      path: audit-report/DEEP-AUDIT.txt
-      if-no-files-found: warn
-      retention-days: 30
+
+          git -C "$SRC/vlc" checkout --detach "$ENGINE"
+
+          ACTUAL_ENGINE="$(git -C "$SRC/vlc" rev-parse HEAD)"
+
+          if [ "$ACTUAL_ENGINE" != "$ENGINE" ]; then
+            echo "ERROR: Android engine checkout mismatch."
+            exit 1
+          fi
+
+          echo "Fetching official LibVLCJNI source..."
+
+          git clone --no-checkout \
+            https://code.videolan.org/videolan/libvlcjni.git "$SRC/libvlcjni"
+
+          git -C "$SRC/libvlcjni" fetch --force --prune origin \
+            '+refs/heads/*:refs/remotes/origin/*' \
+            '+refs/tags/*:refs/tags/*'
+
+          RESOLVED_JNI="$(
+            git -C "$SRC/libvlcjni" rev-parse \
+              "$JNI_COMMIT^{commit}"
+          )"
+
+          git -C "$SRC/libvlcjni" checkout --detach "$RESOLVED_JNI"
+
+          ACTUAL_JNI="$(
+            git -C "$SRC/libvlcjni" rev-parse HEAD
+          )"
+
+          if [ "$ACTUAL_JNI" != "$RESOLVED_JNI" ]; then
+            echo "ERROR: LibVLCJNI checkout mismatch."
+            echo "Resolved: $RESOLVED_JNI"
+            echo "Actual: $ACTUAL_JNI"
+            exit 1
+          fi
+
+          {
+            echo
+            echo "=== OFFICIAL VLC RELEASE ==="
+            echo "VLC 3.0.24 tag commit: $TAG_COMMIT"
+            echo "Expected release: $RELEASE"
+            echo "PASS: VLC release tag verified."
+
+            echo
+            echo "=== ANDROID VLC ENGINE ==="
+            echo "Expected engine: $ENGINE"
+            echo "Actual engine: $ACTUAL_ENGINE"
+
+            if git -C "$SRC/vlc" merge-base --is-ancestor \
+              "$RELEASE" "$ACTUAL_ENGINE"; then
+              echo "PASS: Release is an ancestor of Android engine."
+              echo "Commits after release:"
+              git -C "$SRC/vlc" rev-list --count \
+                "$RELEASE..$ACTUAL_ENGINE"
+            else
+              echo "UNKNOWN: Release ancestry not confirmed."
+            fi
+
+            echo
+            echo "=== LIBVLCJNI SOURCE ==="
+            echo "Provided commit prefix: $JNI_COMMIT"
+            echo "Resolved full commit: $RESOLVED_JNI"
+            echo "Actual checkout: $ACTUAL_JNI"
+            echo "PASS: LibVLCJNI checkout verified."
+
+            echo
+            echo "=== ACTUAL VLC ENGINE COMMIT ==="
+            git -C "$SRC/vlc" log -1 --format=fuller
+
+            echo
+            echo "=== ACTUAL LIBVLCJNI COMMIT ==="
+            git -C "$SRC/libvlcjni" log -1 --format=fuller
+          } >> "$REPORT"
+
+      - name: Verify Android engine pin in LibVLCJNI
+        run: |
+          set -euo pipefail
+
+          JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
+          SCRIPT="$JNI/buildsystem/get-vlc.sh"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          EXPECTED="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+
+          {
+            echo
+            echo "=== LIBVLCJNI ANDROID ENGINE PIN ==="
+          } >> "$REPORT"
+
+          if [ ! -f "$SCRIPT" ]; then
+            echo "FAIL: get-vlc.sh not found." >> "$REPORT"
+            exit 1
+          fi
+
+          if grep -Fq "$EXPECTED" "$SCRIPT"; then
+            echo "PASS: Expected Android engine pin confirmed." >> "$REPORT"
+          else
+            echo "FAIL: Expected engine pin not confirmed." >> "$REPORT"
+            exit 1
+          fi
+
+          grep -nE \
+            'VLC_TESTED_HASH|VLC_BRANCH|VLC_REPOSITORY' \
+            "$SCRIPT" >> "$REPORT" 2>&1 || true
+
+      - name: Verify Android patches against both revisions
+        id: patches
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+
+          SRC="$RUNNER_TEMP/myplayer-audit"
+          JNI="$SRC/libvlcjni"
+          VLC="$SRC/vlc"
+          PATCHDIR="$JNI/libvlc/patches"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          git config --global user.name "MY Player Audit"
+          git config --global user.email "audit@example.invalid"
+
+          {
+            echo
+            echo "=== ANDROID PATCH COMPATIBILITY ==="
+            echo "Patch directory: $PATCHDIR"
+          } >> "$REPORT"
+
+          if [ ! -d "$PATCHDIR" ]; then
+            echo "UNKNOWN: Patch directory not found." >> "$REPORT"
+            exit 1
+          fi
+
+          mapfile -t PATCHES < <(
+            find "$PATCHDIR" -type f -name '*.patch' | sort
+          )
+
+          echo "Patch files found: ${#PATCHES[@]}" >> "$REPORT"
+
+          if [ "${#PATCHES[@]}" -eq 0 ]; then
+            echo "UNKNOWN: No patch files found." >> "$REPORT"
+            exit 1
+          fi
+
+          test_patch_set() {
+            local LABEL="$1"
+            local BASE="$2"
+            local DEST="$SRC/test-$LABEL"
+            local APPLIED=0
+            local FAILED=0
+            local PATCH
+
+            rm -rf "$DEST"
+
+            if ! git -C "$VLC" worktree add \
+              --detach "$DEST" "$BASE" >> "$REPORT" 2>&1; then
+              echo "RESULT: UNKNOWN - checkout failed: $LABEL" >> "$REPORT"
+              return 1
+            fi
+
+            for PATCH in "${PATCHES[@]}"; do
+              if git -C "$DEST" am "$PATCH" >> "$REPORT" 2>&1; then
+                APPLIED=$((APPLIED + 1))
+              else
+                FAILED=$((FAILED + 1))
+                git -C "$DEST" am --abort >/dev/null 2>&1 || true
+                break
+              fi
+            done
+
+            {
+              echo
+              echo "Patch test: $LABEL"
+              echo "Applied: $APPLIED"
+              echo "Failed: $FAILED"
+            } >> "$REPORT"
+
+            if [ "$FAILED" -eq 0 ] && \
+               [ "$APPLIED" -eq "${#PATCHES[@]}" ]; then
+              echo "RESULT: PASS" >> "$REPORT"
+              RESULT=0
+            else
+              echo "RESULT: FAIL - REVIEW REQUIRED" >> "$REPORT"
+              RESULT=1
+            fi
+
+            git -C "$VLC" worktree remove --force "$DEST" \
+              >/dev/null 2>&1 || true
+
+            return "$RESULT"
+          }
+
+          RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
+          ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+
+          test_patch_set "release-3024" "$RELEASE"
+          RELEASE_STATUS=$?
+
+          test_patch_set "android-engine" "$ENGINE"
+          ENGINE_STATUS=$?
+
+          {
+            echo
+            echo "Release patch test exit: $RELEASE_STATUS"
+            echo "Engine patch test exit: $ENGINE_STATUS"
+          } >> "$REPORT"
+
+      - name: Inspect FFmpeg contrib rules
+        run: |
+          set -euo pipefail
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== FFMPEG CONTRIB RULES ==="
+          } >> "$REPORT"
+
+          find "$VLC/contrib/src" -type f \
+            -path '*/ffmpeg/*' -print \
+            >> "$REPORT" 2>&1 || true
+
+          find "$VLC/contrib/src" -type f \
+            -path '*/ffmpeg/*' \
+            -exec grep -nEi \
+            'version|url|sha|hash|configure|enable|disable|avcodec|avformat|decoder|hevc|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
+            {} \; >> "$REPORT" 2>&1 || true
+
+          echo "Source rules alone do not establish final decoder inclusion." \
+            >> "$REPORT"
+
+      - name: Audit FFmpeg decoder and codec dependencies
+        run: |
+          set -euo pipefail
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== FFMPEG DECODER AND CODEC DEPENDENCY AUDIT ==="
+            echo "Required video: H.264, HEVC Main/Main10, AV1, VP9"
+            echo "Required audio: AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
+            echo "Candidate video: MPEG-1, MPEG-2/H.262, MPEG-4 Part 2, WMV, VC-1, VP8"
+            echo "Candidate audio: RealAudio, WMA, MP2, AMR, ATRAC, Musepack, Monkey's Audio"
+          } >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "--- FFmpeg decoder identifiers ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'AV_CODEC_ID_(H264|HEVC|AV1|VP9|VP8|MPEG[124]VIDEO|WMV[123]|VC1|AC3|EAC3|DTS|TRUEHD|AAC|MP[123]|AMR|ATRAC|WMA|APE|MUSEPACK|REAL)' \
+            HEAD -- modules contrib >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- FFmpeg build and configure flags ---" >> "$REPORT"
+
+          grep -RInEi \
+            --exclude-dir=.git \
+            'enable-avcodec|disable-avcodec|enable-avformat|disable-avformat|disable-decoder|enable-decoder|disable-mpeg2|ffmpeg' \
+            "$JNI/buildsystem" "$JNI" \
+            >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- VLC codec module registration ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'avcodec|mpeg2|mpeg4|hevc|h264|av1|vp9|vp8|wmv|vc.?1|truehd|eac3|dca|ac3|aac|mp3|wma|amr|atrac|musepack|monkey.?audio|realaudio' \
+            HEAD -- modules/codec modules/demux \
+            >> "$REPORT" 2>&1 || true
+
+          {
+            echo
+            echo "AAC RULE:"
+            echo "MPEG AAC Audio belongs to the AAC family. AAC must remain."
+            echo
+            echo "MPEG RULE:"
+            echo "MPEG-2/H.262 is not MPEG-H Part 2/HEVC."
+            echo "Removing MPEG-2 must never disable HEVC."
+            echo
+            echo "Source references do not prove final binary inclusion."
+          } >> "$REPORT"
+
+      - name: Inspect codec plugin registration
+        run: |
+          set -euo pipefail
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== CODEC PLUGIN REGISTRATION ==="
+          } >> "$REPORT"
+
+          find "$VLC/modules" -type f \
+            \( -name 'Makefile.am' -o -name 'modules.am' \
+               -o -name '*.c' -o -name '*.h' \) \
+            -exec grep -nHiE \
+            'avcodec|matroska|mp4|hevc|h264|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
+            {} \; >> "$REPORT" 2>&1 || true
+
+          git -C "$VLC" grep -nEi \
+            'avcodec_plugin|vlc_entry.*avcodec|set_callbacks|avcodec_register' \
+            HEAD -- modules >> "$REPORT" 2>&1 || true
+
+          echo "Registration references are not proof of final binary inclusion." \
+            >> "$REPORT"
+
+      - name: Inspect Android codec and network flags
+        run: |
+          set -euo pipefail
+
+          JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== ANDROID BUILD FLAGS - READ ONLY ==="
+          } >> "$REPORT"
+
+          grep -RInE \
+            --exclude-dir=.git \
+            -- '--enable-avcodec|--disable-avcodec|--enable-avformat|--disable-avformat|--enable-matroska|--enable-vpx|--enable-smb2|--enable-nfs|--enable-upnp|--enable-live555|--disable-live555|--disable-a52|--disable-dca|--disable-srt|--enable-srt' \
+            "$JNI" >> "$REPORT" 2>&1 || true
+
+          {
+            echo
+            echo "=== NETWORK DEPENDENCY REFERENCES - READ ONLY ==="
+          } >> "$REPORT"
+
+          grep -RInEi \
+            --exclude-dir=.git \
+            'live555|libssh2|openssl|libdsm|smb2|nfs|upnp|srt|rtmp|rtsp|ftp|http|davs|dash|hls|stream_out|stream_filter' \
+            "$JNI" >> "$REPORT" 2>&1 || true
+
+          echo "No network flags or modules were modified." >> "$REPORT"
+
+      - name: Inspect VLC network module dependencies
+        run: |
+          set -euo pipefail
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== VLC NETWORK MODULE DEPENDENCY MAP ==="
+          } >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'live555|libssh2|openssl|libdsm|smb2|nfs|upnp|srt|rtmp|rtsp|ftp|http|stream_out|stream_filter|vlc_module_begin' \
+            HEAD -- modules configure.ac contrib/src \
+            >> "$REPORT" 2>&1 || true
+
+          echo "Network feature availability requires dependency and build verification." \
+            >> "$REPORT"
+
+      - name: Audit container modules and dependencies
+        run: |
+          set -euo pipefail
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== CONTAINER MODULE AUDIT ==="
+            echo "Required: MKV/Matroska, MP4, WebM"
+            echo "Candidates: MOV, MXF, TS/M2TS/MTS, VOB, AVI"
+          } >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "--- Container source references ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'matroska|webm|mp4|mov|mxf|mpeg.?ts|ts.?demux|vob|avi' \
+            HEAD -- modules/demux modules/mux \
+            >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- Container build declarations ---" >> "$REPORT"
+
+          find "$VLC/modules" -type f \
+            \( -name 'Makefile.am' -o -name 'modules.am' \) \
+            -exec grep -nHiE \
+            'matroska|webm|mp4|mov|mxf|mpeg.?ts|vob|avi' \
+            {} \; >> "$REPORT" 2>&1 || true
+
+          echo "Container references alone do not prove final module inclusion." \
+            >> "$REPORT"
+
+      - name: Audit PGS and VobSub subtitle dependencies
+        run: |
+          set -euo pipefail
+
+          VLC="$RUNNER_TEMP/myplayer-audit/vlc"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== PGS AND VOBSUB SUBTITLE AUDIT ==="
+            echo "Candidates: PGS/HDMV and VobSub/DVD SPU"
+          } >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "--- Subtitle decoder references ---" >> "$REPORT"
+
+          git -C "$VLC" grep -nEi \
+            'pgs|hdmv|spudec|vobsub|dvd.?sub|subtitle|bluray|blu.?ray|AV_CODEC_ID_HDMV_PGS_SUBTITLE' \
+            HEAD -- modules contrib/src \
+            >> "$REPORT" 2>&1 || true
+
+          echo >> "$REPORT"
+          echo "--- Subtitle module build declarations ---" >> "$REPORT"
+
+          find "$VLC/modules" -type f \
+            \( -name 'Makefile.am' -o -name 'modules.am' \) \
+            -exec grep -nHiE \
+            'pgs|hdmv|spudec|vobsub|subtitle|bluray|dvd' \
+            {} \; >> "$REPORT" 2>&1 || true
+
+          {
+            echo
+            echo "PGS/VobSub removal is NOT authorized by source scan alone."
+            echo "Shared decoder dependencies require further verification."
+            echo "HEVC playback must remain unaffected."
+          } >> "$REPORT"
+
+      - name: Inspect ABI and native build packaging
+        run: |
+          set -euo pipefail
+
+          JNI="$RUNNER_TEMP/myplayer-audit/libvlcjni"
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          {
+            echo
+            echo "=== ANDROID ABI AND NATIVE PACKAGING ==="
+            echo "Current target: armeabi-v7a only"
+            echo "arm64-v8a: postponed"
+          } >> "$REPORT"
+
+          grep -RInE \
+            --exclude-dir=.git \
+            'arm64-v8a|armeabi-v7a|ANDROID_ABI|APP_ABI|jniLibs|libvlc\.so|libvlcjni|libavcodec|libavformat' \
+            "$JNI" >> "$REPORT" 2>&1 || true
+
+          echo "No APK/AAR was built by this audit." >> "$REPORT"
+          echo "Final ABI and native inclusion require build artifact verification." \
+            >> "$REPORT"
+
+      - name: Verify MY Player source is unchanged
+        if: always()
+        run: |
+          set -euo pipefail
+
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+          SOURCE="$GITHUB_WORKSPACE/myplayer-source"
+
+          {
+            echo
+            echo "=== MY PLAYER REPOSITORY SAFETY ==="
+
+            if [ -d "$SOURCE/.git" ]; then
+              git -C "$SOURCE" status --short || true
+              echo
+              echo "Source branch commit:"
+              git -C "$SOURCE" rev-parse HEAD || true
+            else
+              echo "WARNING: Source checkout directory not found."
+            fi
+
+            echo
+            echo "This workflow is intended to be read-only."
+            echo "External source repositories are stored outside workspace."
+          } >> "$REPORT"
+
+      - name: Generate final safety decision
+        if: always()
+        run: |
+          set -euo pipefail
+
+          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
+
+          mkdir -p "$(dirname "$REPORT")"
+
+          if [ ! -f "$REPORT" ]; then
+            touch "$REPORT"
+          fi
+
+          {
+            echo
+            echo "========================================"
+            echo "FINAL SAFETY DECISION"
+            echo "========================================"
+            echo
+            echo "UNKNOWN = KEEP"
+            echo "UNCERTAIN DEPENDENCY = KEEP"
+            echo "NO MODULE REMOVAL AUTHORIZED BY SOURCE SCAN ALONE"
+            echo "NO BUILD FLAG CHANGE AUTHORIZED"
+            echo "NO SOURCE PATCH CHANGE AUTHORIZED"
+            echo "NETWORK MODULES MUST REMAIN UNCHANGED"
+            echo
+            echo "Required video:"
+            echo "H.264, HEVC Main/Main10, AV1, VP9"
+            echo
+            echo "Required audio:"
+            echo "AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
+            echo
+            echo "Required containers:"
+            echo "MKV, MP4, WebM"
+            echo
+            echo "AAC: MPEG AAC Audio belongs to the AAC family; keep AAC."
+            echo "MPEG-2/H.262 is distinct from MPEG-H Part 2/HEVC."
+            echo
+            echo "PGS and VobSub remain protected."
+            echo
+            echo "Required network protocols:"
+            echo "RTSP, RTMP, SRT, MMS, HTTP, HTTPS"
+            echo "UDP, RTP, FTP, FTPS, SFTP, SMB2, NFS"
+            echo "HLS, DASH, UPnP/DLNA"
+            echo
+            echo "Current ABI: armeabi-v7a only"
+            echo "arm64-v8a: postponed"
+            echo
+            echo "Priority:"
+            echo "Playback Compatibility > Network Compatibility > Stability > APK Size"
+            echo
+            echo "IMPORTANT:"
+            echo "This audit is source inspection, not proof of final binary contents."
+            echo "Any proposed pruning requires separate dependency and build verification."
+          } >> "$REPORT"
+
+          cat "$REPORT"
+
+      - name: Upload complete audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Deep-Dependency-Audit
+          path: audit-report/DEEP-AUDIT.txt
+          if-no-files-found: warn
+          retention-days: 30
