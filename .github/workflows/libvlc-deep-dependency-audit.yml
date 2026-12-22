@@ -27,7 +27,7 @@ jobs:
 
       - name: Prepare isolated audit workspace
         run: |
-          set -e
+          set -euo pipefail
 
           mkdir -p "$RUNNER_TEMP/myplayer-audit"
           mkdir -p "$GITHUB_WORKSPACE/audit-report"
@@ -39,63 +39,102 @@ jobs:
             echo "Date: $(date -u)"
             echo "Branch: myplayer-source-pruning"
             echo "Mode: READ ONLY"
-            echo "No source or build configuration changes authorized."
             echo "Target ABI: armeabi-v7a only"
             echo "Network modules: protected and unchanged"
+            echo "No source or build configuration changes authorized."
           } > "$REPORT"
 
-      - name: Fetch and verify official LibVLCJNI commit
+      - name: Fetch official VLC and LibVLCJNI sources
         run: |
           set -euo pipefail
 
           SRC="$RUNNER_TEMP/myplayer-audit"
           REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-          JNI_PIN="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
 
-          cd "$SRC"
+          RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
+          ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+          JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7"
 
           git clone --no-checkout \
-            https://code.videolan.org/videolan/libvlcjni.git libvlcjni
+            https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
 
-          cd libvlcjni
-
-          echo "Fetching official branches and tags..."
-
-          git fetch --force --prune origin \
+          git -C "$SRC/vlc" fetch --force --prune origin \
             '+refs/heads/*:refs/remotes/origin/*' \
             '+refs/tags/*:refs/tags/*'
 
-          if ! git cat-file -e "$JNI_PIN^{commit}" 2>/dev/null; then
-  echo "ERROR: Required JNI commit is not available."
-  exit 1
-fi
+          git -C "$SRC/vlc" cat-file -e "$RELEASE^{commit}"
+          git -C "$SRC/vlc" cat-file -e "$ENGINE^{commit}"
 
-RESOLVED="$(git rev-parse "$JNI_PIN^{commit}")"
+          TAG_COMMIT="$(
+            git -C "$SRC/vlc" rev-parse 'refs/tags/3.0.24^{commit}'
+          )"
 
-git checkout --detach "$RESOLVED"
+          if [ "$TAG_COMMIT" != "$RELEASE" ]; then
+            echo "ERROR: VLC 3.0.24 release tag mismatch."
+            echo "Expected: $RELEASE"
+            echo "Actual: $TAG_COMMIT"
+            exit 1
+          fi
 
-ACTUAL="$(git rev-parse HEAD)"
+          git -C "$SRC/vlc" checkout --detach "$ENGINE"
 
-if [ "$ACTUAL" != "$RESOLVED" ]; then
-  echo "ERROR: JNI commit mismatch."
-  exit 1
-fi
+          ACTUAL_ENGINE="$(git -C "$SRC/vlc" rev-parse HEAD)"
 
-{
-  echo "EXPECTED JNI PREFIX: $JNI_PIN"
-  echo "RESOLVED FULL JNI COMMIT: $RESOLVED"
-  echo "ACTUAL JNI COMMIT: $ACTUAL"
-  echo "JNI PIN VERIFIED: PASS"
-} >> "$REPORT"
+          if [ "$ACTUAL_ENGINE" != "$ENGINE" ]; then
+            echo "ERROR: Android engine checkout mismatch."
+            exit 1
+          fi
+
+          git clone --no-checkout \
+            https://code.videolan.org/videolan/libvlcjni.git "$SRC/libvlcjni"
+
+          git -C "$SRC/libvlcjni" fetch --force --prune origin \
+            '+refs/heads/*:refs/remotes/origin/*' \
+            '+refs/tags/*:refs/tags/*'
+
+          git -C "$SRC/libvlcjni" cat-file -e "$JNI_COMMIT^{commit}"
+          git -C "$SRC/libvlcjni" checkout --detach "$JNI_COMMIT"
+
+          ACTUAL_JNI="$(git -C "$SRC/libvlcjni" rev-parse HEAD)"
+
+          if [ "$ACTUAL_JNI" != "$JNI_COMMIT" ]; then
+            echo "ERROR: LibVLCJNI checkout mismatch."
+            exit 1
+          fi
 
           {
             echo
-            echo "=== OFFICIAL LIBVLCJNI ==="
-            git remote -v
-            git log -1 --format=fuller
-            echo "EXPECTED JNI: $JNI_PIN"
-            echo "ACTUAL JNI: $ACTUAL"
-            echo "JNI PIN VERIFIED: PASS"
+            echo "=== OFFICIAL VLC RELEASE ==="
+            echo "VLC 3.0.24 tag commit: $TAG_COMMIT"
+            echo "Expected release: $RELEASE"
+
+            echo
+            echo "=== ANDROID VLC ENGINE ==="
+            echo "Expected engine: $ENGINE"
+            echo "Actual engine: $ACTUAL_ENGINE"
+
+            if git -C "$SRC/vlc" merge-base --is-ancestor \
+              "$RELEASE" "$ACTUAL_ENGINE"; then
+              echo "PASS: Release is an ancestor of Android engine."
+              echo "Commits after release:"
+              git -C "$SRC/vlc" rev-list --count \
+                "$RELEASE..$ACTUAL_ENGINE"
+            else
+              echo "UNKNOWN: Release ancestry not confirmed."
+            fi
+
+            echo
+            echo "=== LIBVLCJNI SOURCE ==="
+            echo "Expected JNI: $JNI_COMMIT"
+            echo "Actual JNI: $ACTUAL_JNI"
+
+            echo
+            echo "=== ACTUAL VLC ENGINE COMMIT ==="
+            git -C "$SRC/vlc" log -1 --format=fuller
+
+            echo
+            echo "=== ACTUAL LIBVLCJNI COMMIT ==="
+            git -C "$SRC/libvlcjni" log -1 --format=fuller
           } >> "$REPORT"
 
       - name: Verify Android engine pin in LibVLCJNI
@@ -110,7 +149,7 @@ fi
 
           {
             echo
-            echo "=== ANDROID ENGINE PIN ==="
+            echo "=== LIBVLCJNI ANDROID ENGINE PIN ==="
           } >> "$REPORT"
 
           if [ ! -f "$SCRIPT" ]; then
@@ -125,77 +164,9 @@ fi
             exit 1
           fi
 
-          grep -nE 'VLC_TESTED_HASH|VLC_BRANCH|VLC_REPOSITORY' \
+          grep -nE \
+            'VLC_TESTED_HASH|VLC_BRANCH|VLC_REPOSITORY' \
             "$SCRIPT" >> "$REPORT" 2>&1 || true
-
-      - name: Fetch and verify official VLC release and Android engine
-        run: |
-          set -euo pipefail
-
-          SRC="$RUNNER_TEMP/myplayer-audit"
-          REPORT="$GITHUB_WORKSPACE/audit-report/DEEP-AUDIT.txt"
-
-          RELEASE="6de05adcbaf2e8b85fe86aad4169393098628119"
-          ENGINE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
-
-          git clone --no-checkout \
-            https://code.videolan.org/videolan/vlc.git "$SRC/vlc"
-
-          cd "$SRC/vlc"
-
-          echo "Fetching official VLC branches and tags..."
-
-          git fetch --force --prune origin \
-            '+refs/heads/*:refs/remotes/origin/*' \
-            '+refs/tags/*:refs/tags/*'
-
-          if ! git cat-file -e "$RELEASE^{commit}" 2>/dev/null; then
-            echo "ERROR: Expected VLC release commit unavailable."
-            exit 1
-          fi
-
-          if ! git cat-file -e "$ENGINE^{commit}" 2>/dev/null; then
-            echo "ERROR: Expected Android engine commit unavailable."
-            exit 1
-          fi
-
-          TAG_COMMIT="$(git rev-parse 'refs/tags/3.0.24^{commit}')"
-
-          if [ "$TAG_COMMIT" != "$RELEASE" ]; then
-            echo "ERROR: VLC 3.0.24 tag does not match expected release."
-            echo "Expected: $RELEASE"
-            echo "Actual: $TAG_COMMIT"
-            exit 1
-          fi
-
-          git checkout --detach "$ENGINE"
-
-          ACTUAL="$(git rev-parse HEAD)"
-
-          if [ "$ACTUAL" != "$ENGINE" ]; then
-            echo "ERROR: Android engine checkout mismatch."
-            exit 1
-          fi
-
-          {
-            echo
-            echo "=== VLC RELEASE AND ANDROID ENGINE ==="
-            echo "Official VLC 3.0.24 tag commit: $TAG_COMMIT"
-            echo "Expected release commit: $RELEASE"
-            echo "Android engine commit: $ACTUAL"
-
-            if git merge-base --is-ancestor "$RELEASE" "$ENGINE"; then
-              echo "PASS: Release is an ancestor of Android engine."
-              echo "Commits after release:"
-              git rev-list --count "$RELEASE..$ENGINE"
-            else
-              echo "UNKNOWN: Release ancestry not confirmed."
-            fi
-
-            echo
-            echo "=== ACTUAL CHECKED OUT SOURCE ==="
-            git log -1 --format=fuller
-          } >> "$REPORT"
 
       - name: Verify Android patches against both revisions
         id: patches
@@ -319,7 +290,7 @@ fi
             'version|url|sha|hash|configure|enable|disable|avcodec|avformat|decoder|hevc|av1|vp9|truehd|eac3|dca|ac3|aac|mp3' \
             {} \; >> "$REPORT" 2>&1
 
-          echo "Exact compiled FFmpeg decoder inclusion is not established by source rules alone." \
+          echo "Source rules alone do not establish final decoder inclusion." \
             >> "$REPORT"
 
       - name: Audit FFmpeg decoder and codec dependencies
@@ -333,7 +304,6 @@ fi
           {
             echo
             echo "=== FFMPEG DECODER AND CODEC DEPENDENCY AUDIT ==="
-            echo
             echo "Required video: H.264, HEVC Main/Main10, AV1, VP9"
             echo "Required audio: AC3, E-AC-3, DTS, TrueHD, AAC, MP3"
             echo "Candidate video: MPEG-1, MPEG-2/H.262, MPEG-4 Part 2, WMV, VC-1, VP8"
@@ -341,7 +311,7 @@ fi
           } >> "$REPORT"
 
           echo >> "$REPORT"
-          echo "--- FFmpeg decoder identifiers in VLC source ---" >> "$REPORT"
+          echo "--- FFmpeg decoder identifiers ---" >> "$REPORT"
 
           git -C "$VLC" grep -nEi \
             'AV_CODEC_ID_(H264|HEVC|AV1|VP9|VP8|MPEG[124]VIDEO|WMV[123]|VC1|AC3|EAC3|DTS|TRUEHD|AAC|MP[123]|AMR|ATRAC|WMA|APE|MUSEPACK|REAL)' \
