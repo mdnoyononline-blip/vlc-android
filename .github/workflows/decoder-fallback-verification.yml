@@ -1,0 +1,138 @@
+name: MY Player - Decoder Fallback Verification
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/decoder-fallback-verification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-decoder-fallback
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Verify DTS AAC MP3 Decoder Fallback
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout MY Player
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+
+      - name: Fetch pinned LibVLCJNI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit/decoder-fallback
+          git init audit/decoder-fallback/libvlcjni
+          git -C audit/decoder-fallback/libvlcjni remote add origin \
+            https://code.videolan.org/videolan/libvlcjni.git
+          git -C audit/decoder-fallback/libvlcjni fetch --depth=1 origin \
+            0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+          git -C audit/decoder-fallback/libvlcjni checkout --detach FETCH_HEAD
+          test "$(git -C audit/decoder-fallback/libvlcjni rev-parse HEAD)" = \
+            "0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
+
+      - name: Fetch pinned VLC engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init audit/decoder-fallback/vlc
+          git -C audit/decoder-fallback/vlc remote add origin \
+            https://code.videolan.org/videolan/vlc.git
+          git -C audit/decoder-fallback/vlc fetch --depth=1 origin \
+            84177b2273abc5c4300234e6e18b55a4d2dd5a03
+          git -C audit/decoder-fallback/vlc checkout --detach FETCH_HEAD
+          test "$(git -C audit/decoder-fallback/vlc rev-parse HEAD)" = \
+            "84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+
+      - name: Generate decoder fallback evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          JNI="audit/decoder-fallback/libvlcjni"
+          VLC="audit/decoder-fallback/vlc"
+          REPORT="audit/decoder-fallback/decoder-fallback-report.txt"
+
+          {
+            echo "MY PLAYER - DECODER FALLBACK VERIFICATION"
+            echo "=========================================="
+            echo
+            echo "LibVLCJNI: $(git -C "$JNI" rev-parse HEAD)"
+            echo "VLC:       $(git -C "$VLC" rev-parse HEAD)"
+            echo "Target:    armeabi-v7a"
+            echo
+
+            echo "1. EFFECTIVE BUILD SCRIPT OPTIONS"
+            echo "---------------------------------"
+            grep -nEi \
+              'disable-(dca|mad|faad|faad2)|enable-(dca|mad|faad|faad2|mpg123)|enable-avcodec|disable-avcodec|EXTRA_PARAMS|VLC_CONFIGURE_ARGS|VLC_CONTRIB_ARGS' \
+              "$JNI/buildsystem/compile-libvlc.sh" || true
+
+            echo
+            echo "2. VLC AUDIO CODEC MODULES"
+            echo "--------------------------"
+            git -C "$VLC" ls-tree -r --name-only HEAD modules/codec |
+              grep -Ei 'avcodec|dca|faad|mpg123|mad|aac|mp3|dts' || true
+
+            echo
+            echo "3. FFMPEG / AVCODEC BUILD REFERENCES"
+            echo "------------------------------------"
+            git -C "$VLC" grep -nEi \
+              'avcodec|avformat|CONFIG_AAC_DECODER|CONFIG_MP3_DECODER|CONFIG_DCA_DECODER|CONFIG_DTS' \
+              HEAD -- modules/codec/avcodec contrib/src/ffmpeg || true
+
+            echo
+            echo "4. DTS DECODER REFERENCES"
+            echo "-------------------------"
+            git -C "$VLC" grep -nEi \
+              'dca|dts|AV_CODEC_ID_DTS|AV_CODEC_ID_DCA|DTS' \
+              HEAD -- modules/codec contrib/src/ffmpeg || true
+
+            echo
+            echo "5. AAC DECODER REFERENCES"
+            echo "-------------------------"
+            git -C "$VLC" grep -nEi \
+              'faad|aac|AV_CODEC_ID_AAC|AAC_DECODER' \
+              HEAD -- modules/codec contrib/src/ffmpeg || true
+
+            echo
+            echo "6. MP3 DECODER REFERENCES"
+            echo "-------------------------"
+            git -C "$VLC" grep -nEi \
+              'mpg123|libmad|mp3|AV_CODEC_ID_MP3|MP3_DECODER' \
+              HEAD -- modules/codec contrib/src/ffmpeg || true
+
+            echo
+            echo "7. INTERPRETATION LIMITS"
+            echo "-----------------------"
+            echo "Source references do not prove that a decoder is compiled."
+            echo "A disabled standalone decoder may have an FFmpeg fallback."
+            echo "Actual fallback availability requires build configuration and"
+            echo "runtime playback verification."
+            echo
+            echo "No source files were modified."
+            echo "No network modules were changed."
+            echo "No codec was removed by this audit."
+            echo "SRT configuration remains unchanged."
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+      - name: Upload decoder fallback report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Decoder-Fallback-Report
+          path: audit/decoder-fallback/decoder-fallback-report.txt
+          if-no-files-found: error
+          retention-days: 30
