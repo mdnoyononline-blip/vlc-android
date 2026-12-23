@@ -39,6 +39,22 @@ jobs:
           ref: myplayer-source-pruning
           fetch-depth: 0
 
+      - name: Fix Git ownership for container build
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git config --global user.name "MY Player Build"
+          git config --global user.email "myplayer-build@users.noreply.github.com"
+
+          echo "Checking Git repository:"
+          git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD
+          git -C "$GITHUB_WORKSPACE" branch --show-current
+
+          echo "Git ownership configuration verified."
+
       - name: Prepare Android NDK
         shell: bash
         run: |
