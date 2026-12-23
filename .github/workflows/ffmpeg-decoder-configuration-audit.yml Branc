@@ -1,0 +1,135 @@
+name: MY Player - FFmpeg Decoder Configuration Audit
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/ffmpeg-decoder-configuration-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-ffmpeg-decoder-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Verify Required FFmpeg Decoders
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout MY Player
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+
+      - name: Fetch pinned VLC engine
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p audit/ffmpeg-decoder
+
+          git init audit/ffmpeg-decoder/vlc
+          git -C audit/ffmpeg-decoder/vlc remote add origin \
+            https://code.videolan.org/videolan/vlc.git
+
+          git -C audit/ffmpeg-decoder/vlc fetch --depth=1 origin \
+            84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+          git -C audit/ffmpeg-decoder/vlc checkout --detach FETCH_HEAD
+
+          test "$(git -C audit/ffmpeg-decoder/vlc rev-parse HEAD)" = \
+            "84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+
+      - name: Inspect FFmpeg contrib configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC="audit/ffmpeg-decoder/vlc"
+          REPORT="audit/ffmpeg-decoder/ffmpeg-decoder-report.txt"
+
+          {
+            echo "MY PLAYER - FFMPEG DECODER CONFIGURATION AUDIT"
+            echo "================================================"
+            echo
+            echo "VLC commit:"
+            git -C "$VLC" rev-parse HEAD
+            echo
+            echo "1. FFMPEG CONTRIB CONFIGURATION"
+            echo "--------------------------------"
+
+            git -C "$VLC" grep -nEi \
+              'enable-(decoder|decoders|dca|aac|mp3)|disable-(decoder|decoders|dca|aac|mp3)|CONFIG_(DCA|DTS|AAC|MP3|H264|HEVC|AV1|VP9)_DECODER|--enable-avcodec|--disable-avcodec' \
+              HEAD -- contrib/src/ffmpeg modules/codec || true
+
+            echo
+            echo "2. REQUIRED CODEC REFERENCES"
+            echo "----------------------------"
+
+            for codec in DTS AAC MP3 H264 HEVC AV1 VP9; do
+              echo
+              echo "### $codec"
+              case "$codec" in
+                DTS)
+                  pattern='DCA_DECODER|DTS|dca'
+                  ;;
+                AAC)
+                  pattern='AAC_DECODER|AV_CODEC_ID_AAC|aac'
+                  ;;
+                MP3)
+                  pattern='MP3_DECODER|AV_CODEC_ID_MP3|mp3'
+                  ;;
+                H264)
+                  pattern='H264_DECODER|AV_CODEC_ID_H264|h264'
+                  ;;
+                HEVC)
+                  pattern='HEVC_DECODER|AV_CODEC_ID_HEVC|hevc'
+                  ;;
+                AV1)
+                  pattern='AV1_DECODER|AV_CODEC_ID_AV1|av1'
+                  ;;
+                VP9)
+                  pattern='VP9_DECODER|AV_CODEC_ID_VP9|vp9'
+                  ;;
+              esac
+
+              git -C "$VLC" grep -nEi "$pattern" \
+                HEAD -- contrib/src/ffmpeg modules/codec || true
+            done
+
+            echo
+            echo "3. VLC AVcodec MODULE"
+            echo "---------------------"
+
+            git -C "$VLC" ls-tree -r --name-only HEAD modules/codec/avcodec
+
+            echo
+            echo "4. IMPORTANT LIMITATIONS"
+            echo "-----------------------"
+            echo "Source references do not prove that FFmpeg compiled a decoder."
+            echo "Actual decoder availability requires inspecting the generated"
+            echo "FFmpeg configuration and compiled ARMv7 libraries."
+            echo
+            echo "No source files were modified."
+            echo "No codecs were removed."
+            echo "No network modules were modified."
+            echo "SRT build configuration was not changed."
+
+          } > "$REPORT"
+
+          cat "$REPORT"
+
+      - name: Upload FFmpeg decoder report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-FFmpeg-Decoder-Configuration-Audit
+          path: audit/ffmpeg-decoder/ffmpeg-decoder-report.txt
+          if-no-files-found: error
+          retention-days: 30
