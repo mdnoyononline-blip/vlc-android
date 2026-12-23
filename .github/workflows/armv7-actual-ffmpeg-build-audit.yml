@@ -2,9 +2,7 @@ name: MY Player - ARMv7 Actual FFmpeg Build Audit
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - myplayer-source-pruning
+  
   
     paths:
       - '.github/workflows/armv7-actual-ffmpeg-build-audit.yml'
