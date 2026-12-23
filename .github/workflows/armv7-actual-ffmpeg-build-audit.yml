@@ -1,0 +1,266 @@
+name: MY Player - ARMv7 Actual FFmpeg Build Audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/armv7-actual-ffmpeg-build-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-armv7-actual-ffmpeg-audit
+  cancel-in-progress: false
+
+jobs:
+  actual-ffmpeg-audit:
+    name: Build and Inspect Actual ARMv7 FFmpeg
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+      options: --user 0:0
+
+    env:
+      ANDROID_SDK: /sdk/android-sdk-linux
+      ANDROID_HOME: /sdk/android-sdk-linux
+      NDK_VERSION: 21.4.7075529
+      EXPECTED_JNI_COMMIT: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      EXPECTED_ENGINE_BASE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+    steps:
+      - name: Checkout MY Player source
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 0
+
+      - name: Prepare Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export ANDROID_NDK="$ANDROID_SDK/ndk/$NDK_VERSION"
+
+          if [ ! -f "$ANDROID_NDK/source.properties" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$ANDROID_SDK" -type f \
+                -name sdkmanager -print -quit 2>/dev/null || true)"
+            fi
+
+            if [ -z "$SDKMANAGER" ]; then
+              echo "ERROR: sdkmanager not found."
+              exit 1
+            fi
+
+            chmod +x "$SDKMANAGER"
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK" --licenses || true
+            "$SDKMANAGER" --sdk_root="$ANDROID_SDK" "ndk;$NDK_VERSION"
+          fi
+
+          test -f "$ANDROID_NDK/source.properties"
+          test -x "$ANDROID_NDK/ndk-build"
+
+          echo "ANDROID_NDK=$ANDROID_NDK" >> "$GITHUB_ENV"
+
+          cat "$ANDROID_NDK/source.properties"
+
+      - name: Verify pinned source configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f buildsystem/compile.sh
+
+          if ! grep -q "$EXPECTED_JNI_COMMIT" buildsystem/compile.sh; then
+            echo "ERROR: LibVLCJNI commit does not match expected pin."
+            exit 1
+          fi
+
+          echo "LibVLCJNI pin verified."
+          echo "Expected VLC engine base: $EXPECTED_ENGINE_BASE"
+
+          echo "Existing build flags:"
+          grep -nE 'disable-srt|enable-avcodec|disable-dca|disable-mad|enable-mpg123|disable-faad' \
+            buildsystem/compile.sh || true
+
+          echo "No codec or network flags will be modified."
+
+      - name: Build ARMv7 LibVLC from pinned sources
+        id: build
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          mkdir -p verification-output
+
+          set +e
+          ./buildsystem/compile.sh -l -a arm \
+            2>&1 | tee verification-output/armv7-build.log
+
+          STATUS=${PIPESTATUS[0]}
+          set -e
+
+          echo "exit_code=$STATUS" >> "$GITHUB_OUTPUT"
+
+          if [ "$STATUS" -ne 0 ]; then
+            echo "ERROR: ARMv7 native build failed."
+            exit "$STATUS"
+          fi
+
+      - name: Inspect actual FFmpeg build configuration
+        id: inspect
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OUT="verification-output"
+          mkdir -p "$OUT/config-files"
+
+          REPORT="$OUT/ACTUAL-ARMV7-FFMPEG-REPORT.txt"
+
+          {
+            echo "MY Player - Actual ARMv7 FFmpeg Build Audit"
+            echo "Date: $(date -u)"
+            echo "Branch: $(git branch --show-current)"
+            echo "Source commit: $(git rev-parse HEAD)"
+            echo "Expected LibVLCJNI: $EXPECTED_JNI_COMMIT"
+            echo "Expected VLC engine base: $EXPECTED_ENGINE_BASE"
+            echo "ABI: armeabi-v7a"
+            echo
+          } > "$REPORT"
+
+          echo "=== Build output directories ===" >> "$REPORT"
+
+          find . -maxdepth 5 -type d \
+            \( -iname '*arm*' -o -iname '*ffmpeg*' \) \
+            -not -path './.git/*' \
+            >> "$REPORT" 2>/dev/null || true
+
+          echo >> "$REPORT"
+          echo "=== FFmpeg configuration files ===" >> "$REPORT"
+
+          CONFIG_COUNT=0
+
+          while IFS= read -r FILE; do
+            [ -n "$FILE" ] || continue
+
+            CONFIG_COUNT=$((CONFIG_COUNT + 1))
+
+            DEST="$OUT/config-files/$(echo "$FILE" | sed 's#^\./##' | tr '/' '_')"
+
+            cp "$FILE" "$DEST"
+
+            {
+              echo
+              echo "----------------------------------------"
+              echo "FILE: $FILE"
+              echo "----------------------------------------"
+              grep -nEi \
+                'CONFIG_(H264|HEVC|AV1|VP9|AAC|MP3|AC3|EAC3|DTS|TRUEHD).*DECODER|CONFIG_AVCODEC|CONFIG_AVFORMAT|ffmpeg|--enable-.*decoder|--disable-.*decoder' \
+                "$FILE" || true
+            } >> "$REPORT"
+
+          done < <(
+            find libvlcjni .dbg \
+              -type f \
+              \( -name config.h -o -name config.mak -o -name config.log \
+                 -o -name config_components.h \) \
+              -not -path '*/.git/*' \
+              2>/dev/null || true
+          )
+
+          echo >> "$REPORT"
+          echo "Configuration files found: $CONFIG_COUNT" >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "=== Actual ARMv7 native libraries ===" >> "$REPORT"
+
+          find .dbg/armeabi-v7a libvlcjni \
+            -type f \
+            \( -name '*.so' -o -name '*.a' \) \
+            -printf '%p (%s bytes)\n' \
+            2>/dev/null >> "$REPORT" || true
+
+          echo >> "$REPORT"
+          echo "=== FFmpeg decoder configuration indicators ===" >> "$REPORT"
+
+          for DECODER in \
+            H264 HEVC AV1 VP9 AAC MP3 AC3 EAC3 DTS TRUEHD
+          do
+            echo "--- $DECODER ---" >> "$REPORT"
+
+            grep -RniE \
+              "CONFIG_${DECODER}.*DECODER[[:space:]]*=[[:space:]]*1|CONFIG_${DECODER}.*DECODER[[:space:]]+1" \
+              "$OUT/config-files" \
+              >> "$REPORT" 2>/dev/null || true
+          done
+
+          echo >> "$REPORT"
+          echo "=== FFmpeg libraries produced ===" >> "$REPORT"
+
+          find libvlcjni \
+            -type f \
+            \( -name 'libavcodec.a' -o -name 'libavformat.a' \
+               -o -name 'libavutil.a' -o -name 'libavcodec.so' \) \
+            -printf '%p (%s bytes)\n' \
+            2>/dev/null >> "$REPORT" || true
+
+          echo >> "$REPORT"
+          echo "=== Build flags relevant to decoder fallback ===" >> "$REPORT"
+
+          grep -nEi \
+            'enable-avcodec|enable-avformat|disable-dca|disable-mad|enable-mpg123|disable-faad|disable-faad2|disable-srt' \
+            verification-output/armv7-build.log \
+            >> "$REPORT" 2>/dev/null || true
+
+          echo >> "$REPORT"
+          echo "=== Audit limitations ===" >> "$REPORT"
+          echo "A source-code reference alone is not proof of a compiled decoder."
+          echo "A decoder configuration define is stronger evidence."
+          echo "A built library is evidence of compilation, not by itself proof of playback."
+          echo "Runtime playback testing is still required."
+
+          cat "$REPORT"
+
+          echo "config_count=$CONFIG_COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Verify ARMv7 native build outputs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPORT="verification-output/ACTUAL-ARMV7-FFMPEG-REPORT.txt"
+
+          {
+            echo
+            echo "=== Required native output check ==="
+
+            for LIB in libvlc.so libvlcjni.so; do
+              FILE="$(find .dbg/armeabi-v7a \
+                -type f -name "$LIB" -print -quit 2>/dev/null || true)"
+
+              if [ -n "$FILE" ] && [ -s "$FILE" ]; then
+                echo "FOUND: $FILE"
+              else
+                echo "MISSING: $LIB"
+              fi
+            done
+          } >> "$REPORT"
+
+      - name: Upload actual build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Actual-ARMv7-FFmpeg-Audit
+          path: verification-output/
+          if-no-files-found: warn
+          retention-days: 14
