@@ -1,0 +1,341 @@
+name: MY Player - Final ARMv7 AAR Content Verification
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/final-armv7-aar-content-verification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-final-armv7-aar-verification
+  cancel-in-progress: false
+
+jobs:
+  verify-aar:
+    name: Build and Verify ARMv7 AAR
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+      options: --user 0:0
+
+    env:
+      ANDROID_SDK: /sdk/android-sdk-linux
+      ANDROID_HOME: /sdk/android-sdk-linux
+      NDK_VERSION: 21.4.7075529
+      EXPECTED_JNI_COMMIT: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      EXPECTED_ENGINE_BASE: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+    steps:
+      - name: Checkout MY Player source
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 0
+
+      - name: Fix Git ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git config --global user.name "MY Player Build"
+          git config --global user.email "myplayer-build@users.noreply.github.com"
+
+          echo "Branch:"
+          git branch --show-current
+
+          echo "Commit:"
+          git rev-parse HEAD
+
+      - name: Prepare Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export ANDROID_NDK="$ANDROID_SDK/ndk/$NDK_VERSION"
+
+          if [ ! -f "$ANDROID_NDK/source.properties" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+
+            if [ -z "$SDKMANAGER" ]; then
+              SDKMANAGER="$(find "$ANDROID_SDK" -type f \
+                -name sdkmanager -print -quit 2>/dev/null || true)"
+            fi
+
+            if [ -z "$SDKMANAGER" ]; then
+              echo "ERROR: sdkmanager not found."
+              exit 1
+            fi
+
+            chmod +x "$SDKMANAGER"
+
+            yes | "$SDKMANAGER" \
+              --sdk_root="$ANDROID_SDK" --licenses || true
+
+            "$SDKMANAGER" \
+              --sdk_root="$ANDROID_SDK" "ndk;$NDK_VERSION"
+          fi
+
+          test -f "$ANDROID_NDK/source.properties"
+          test -x "$ANDROID_NDK/ndk-build"
+
+          echo "ANDROID_NDK=$ANDROID_NDK" >> "$GITHUB_ENV"
+
+          cat "$ANDROID_NDK/source.properties"
+
+      - name: Verify pinned source commits
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f buildsystem/compile.sh
+
+          grep -q "$EXPECTED_JNI_COMMIT" buildsystem/compile.sh
+
+          echo "LibVLCJNI pin verified."
+          echo "Expected VLC engine base: $EXPECTED_ENGINE_BASE"
+
+          echo "Network and codec build flags:"
+          grep -nE \
+            'disable-srt|enable-avcodec|disable-dca|disable-mad|enable-mpg123|disable-faad' \
+            buildsystem/compile.sh || true
+
+          echo "No codec or network settings will be modified."
+
+      - name: Build actual ARMv7 LibVLC AAR
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          mkdir -p verification-output
+
+          set +e
+
+          ./buildsystem/compile.sh -l -a arm \
+            2>&1 | tee verification-output/armv7-build.log
+
+          STATUS=${PIPESTATUS[0]}
+
+          set -e
+
+          if [ "$STATUS" -ne 0 ]; then
+            echo "ERROR: ARMv7 build failed."
+            exit "$STATUS"
+          fi
+
+          echo "ARMv7 build completed."
+
+      - name: Inspect AAR contents and native libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import re
+          import shutil
+          import zipfile
+          from pathlib import Path
+
+          root = Path.cwd()
+          out = root / "verification-output"
+          aar_out = out / "aar-files"
+          aar_out.mkdir(parents=True, exist_ok=True)
+
+          report = out / "FINAL-ARMV7-AAR-REPORT.txt"
+          lines = []
+
+          def log(value=""):
+              lines.append(str(value))
+
+          log("MY Player - Final ARMv7 AAR Content Verification")
+          log("Branch: " + os.popen("git branch --show-current").read().strip())
+          log("Source commit: " + os.popen("git rev-parse HEAD").read().strip())
+          log("Expected LibVLCJNI: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b")
+          log("Expected VLC engine base: 84177b2273abc5c4300234e6e18b55a4d2dd5a03")
+          log("Required ABI: armeabi-v7a")
+          log()
+
+          candidates = [
+              p for p in root.rglob("*.aar")
+              if ".git" not in p.parts
+              and "verification-output" not in p.parts
+              and ".gradle" not in p.parts
+          ]
+
+          log("=== AAR files found ===")
+
+          valid_count = 0
+
+          if not candidates:
+              log("FAIL: No AAR file was found.")
+          else:
+              for index, aar in enumerate(candidates, 1):
+                  log()
+                  log("AAR: " + str(aar.relative_to(root)))
+
+                  destination = aar_out / aar.name
+                  if destination.exists():
+                      destination = aar_out / f"{index}-{aar.name}"
+
+                  shutil.copy2(aar, destination)
+
+                  with zipfile.ZipFile(aar, "r") as z:
+                      names = z.namelist()
+                      normalized = [n.replace("\\", "/") for n in names]
+
+                      required = [
+                          "libvlc.so",
+                          "libvlcjni.so",
+                          "libc++_shared.so"
+                      ]
+
+                      found = {}
+
+                      for lib in required:
+                          found[lib] = any(
+                              n.endswith("/" + lib) or n == lib
+                              for n in normalized
+                          )
+
+                      abi_dirs = set()
+
+                      for name in normalized:
+                          match = re.search(
+                              r"(?:^|/)jni/([^/]+)/",
+                              name
+                          )
+                          if match:
+                              abi_dirs.add(match.group(1))
+
+                      log("Native ABI directories: " +
+                          (", ".join(sorted(abi_dirs)) or "Not found"))
+
+                      for lib, present in found.items():
+                          log(
+                              ("FOUND: " if present else "MISSING: ")
+                              + lib
+                          )
+
+                      resources = [
+                          n for n in normalized
+                          if n.startswith("assets/")
+                      ]
+
+                      log("Asset entries: " + str(len(resources)))
+
+                      for item in resources[:100]:
+                          log("ASSET: " + item)
+
+                      abi_ok = abi_dirs == {"armeabi-v7a"}
+                      libs_ok = all(found.values())
+
+                      if abi_ok and libs_ok:
+                          log("AAR RESULT: PASS")
+                          valid_count += 1
+                      else:
+                          log("AAR RESULT: REVIEW / FAIL")
+
+          log()
+          log("=== Linked VLC plugin evidence ===")
+
+          build_log = out / "armv7-build.log"
+
+          if build_log.exists():
+              content = build_log.read_text(
+                  encoding="utf-8", errors="replace"
+              )
+
+              plugins = sorted(set(re.findall(
+                  r"lib[^\\s]+_plugin\\.a",
+                  content
+              )))
+
+              if plugins:
+                  for plugin in plugins:
+                      log("LINK EVIDENCE: " + plugin)
+              else:
+                  log("No static plugin archive names found in build log.")
+          else:
+              log("Build log not found.")
+
+          log()
+          log("=== FFmpeg decoder configuration evidence ===")
+
+          patterns = re.compile(
+              r"CONFIG_(H264|HEVC|AV1|VP9|AAC|MP3|AC3|EAC3|DTS|TRUEHD)"
+              r".*(DECODER|decoder)",
+              re.IGNORECASE
+          )
+
+          evidence_count = 0
+
+          for file in root.glob("libvlcjni/vlc/**/*.h"):
+              try:
+                  for number, line in enumerate(
+                      file.read_text(
+                          encoding="utf-8", errors="ignore"
+                      ).splitlines(), 1
+                  ):
+                      if patterns.search(line):
+                          log(
+                              f"{file}:{number}: {line.strip()}"
+                          )
+                          evidence_count += 1
+                          if evidence_count >= 300:
+                              break
+              except OSError:
+                  pass
+
+              if evidence_count >= 300:
+                  break
+
+          if evidence_count == 0:
+              log("No matching decoder configuration lines found.")
+
+          log()
+          log("=== Network module evidence ===")
+          log("Plugin archive names above are link evidence only.")
+          log("They do not independently prove runtime protocol playback.")
+          log("SRT remains at the existing project setting.")
+          log("No network or codec configuration was changed by this audit.")
+
+          log()
+          log("=== Final AAR verification ===")
+
+          if valid_count:
+              log("PASS: At least one AAR contains the required ARMv7 native libraries.")
+          else:
+              log("FAIL: No AAR passed the required ABI and native library checks.")
+
+          log()
+          log("Limitations:")
+          log("- AAR contents do not prove real-device playback.")
+          log("- Decoder configuration evidence is not runtime decoder testing.")
+          log("- Network protocol playback still requires separate testing.")
+
+          report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          print(report.read_text(encoding="utf-8"))
+
+          if valid_count == 0:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload AAR and verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Final-ARMv7-AAR-Verification
+          path: verification-output/
+          if-no-files-found: warn
+          retention-days: 14
