@@ -79,6 +79,79 @@ jobs:
 
           exit 0
 
+      - name: Collect actual FFmpeg build configuration
+        if: always()
+        shell: bash
+        run: |
+          set +e
+
+          DEST="build-report/ffmpeg-config"
+          mkdir -p "$DEST"
+
+          MANIFEST="$DEST/ffmpeg-config-manifest.txt"
+
+          echo "MY Player - FFmpeg Build Configuration" \
+            > "$MANIFEST"
+
+          echo "Branch: $(git branch --show-current)" \
+            >> "$MANIFEST"
+
+          echo "Commit: $(git rev-parse HEAD)" \
+            >> "$MANIFEST"
+
+          echo "" >> "$MANIFEST"
+          echo "Searching for FFmpeg configuration files..." \
+            >> "$MANIFEST"
+
+          FOUND=0
+
+          while IFS= read -r -d '' FILE; do
+            RELATIVE="${FILE#./}"
+
+            echo "FOUND: $RELATIVE" \
+              | tee -a "$MANIFEST"
+
+            mkdir -p "$DEST/$(dirname "$RELATIVE")"
+
+            cp -f "$FILE" "$DEST/$RELATIVE"
+
+            FOUND=$((FOUND + 1))
+
+          done < <(
+            find . -type f \
+              \( \
+                -name "config.h" \
+                -o -name "config_components.h" \
+                -o -name "config.log" \
+                -o -name "config.mak" \
+                -o -name "config.asm" \
+              \) \
+              -path "*/ffmpeg/*" \
+              -print0 2>/dev/null
+          )
+
+          echo "" >> "$MANIFEST"
+          echo "Total configuration files found: $FOUND" \
+            | tee -a "$MANIFEST"
+
+          if [ "$FOUND" -eq 0 ]; then
+            echo "WARNING: No FFmpeg configuration files found in the workspace." \
+              | tee -a "$MANIFEST"
+          fi
+
+          echo "" >> "$MANIFEST"
+          echo "FFmpeg-related build log references:" \
+            >> "$MANIFEST"
+
+          if [ -f build-report/armv7-native-build.log ]; then
+            grep -Ein \
+              'ffmpeg|--enable-decoder|--disable-decoder|--enable-demuxer|--disable-demuxer|--enable-parser|--disable-parser|--enable-protocol|--disable-protocol' \
+              build-report/armv7-native-build.log \
+              >> "$MANIFEST" 2>/dev/null || true
+          fi
+
+          echo "FFmpeg configuration collection completed."
+
       - name: Verify ARMv7 native libraries
         id: verify
         if: always()
