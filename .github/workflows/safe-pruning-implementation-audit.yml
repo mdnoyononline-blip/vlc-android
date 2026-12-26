@@ -29,35 +29,54 @@ jobs:
           ref: myplayer-source-pruning
           path: myplayer-source
 
-      - name: Set audit commits
+      - name: Set official source pins
         shell: bash
         run: |
           echo "VLC_COMMIT=84177b2273abc5c4300234e6e18b55a4d2dd5a03" >> "$GITHUB_ENV"
           echo "JNI_COMMIT=0c32e70aff29b01a67f5c734f9f7fd72070bbe7b" >> "$GITHUB_ENV"
 
-      - name: Checkout official VLC source
-        uses: actions/checkout@v4
-        with:
-          repository: videolan/vlc
-          ref: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
-          path: official-vlc
-          fetch-depth: 1
-
-      - name: Checkout official LibVLCJNI source
-        uses: actions/checkout@v4
-        with:
-          repository: videolan/libvlcjni
-          ref: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
-          path: official-jni
-          fetch-depth: 1
-
-      - name: Verify source pins
+      - name: Fetch official VideoLAN VLC source
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
+          mkdir -p official-vlc
+          git -C official-vlc init
+          git -C official-vlc remote add origin \
+            https://code.videolan.org/videolan/vlc.git
+
+          git -C official-vlc fetch --depth=1 origin "$VLC_COMMIT"
+          git -C official-vlc checkout --detach FETCH_HEAD
+
           test "$(git -C official-vlc rev-parse HEAD)" = "$VLC_COMMIT"
+
+      - name: Fetch official VideoLAN LibVLCJNI source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p official-jni
+          git -C official-jni init
+          git -C official-jni remote add origin \
+            https://code.videolan.org/videolan/libvlcjni.git
+
+          git -C official-jni fetch --depth=1 origin "$JNI_COMMIT"
+          git -C official-jni checkout --detach FETCH_HEAD
+
           test "$(git -C official-jni rev-parse HEAD)" = "$JNI_COMMIT"
-          echo "Official source pins verified."
+
+      - name: Verify official source commits
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "VLC:"
+          git -C official-vlc rev-parse HEAD
+
+          echo "LibVLCJNI:"
+          git -C official-jni rev-parse HEAD
+
+          echo "Both official source commits verified."
 
       - name: Download latest successful ARMv7 build report
         env:
@@ -78,21 +97,26 @@ jobs:
             --jq '.[0].databaseId // empty')"
 
           if [ -z "$RUN_ID" ]; then
-            echo "No successful ARMv7 build run found."
+            echo "ERROR: No successful ARMv7 build run found."
             exit 1
           fi
 
-          echo "Using successful build run: $RUN_ID"
+          echo "Selected ARMv7 build run: $RUN_ID"
 
           gh run download "$RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
             --name MY-Player-ARMv7-AAR-Build-Results \
             --dir previous-armv7-build
 
+          if ! find previous-armv7-build -type f | grep -q .; then
+            echo "ERROR: ARMv7 build artifact is empty."
+            exit 1
+          fi
+
           find previous-armv7-build -type f -print \
             > previous-build-file-list.txt
 
-      - name: Analyze build configuration and source dependencies
+      - name: Analyze build configuration and source references
         shell: bash
         run: |
           set -euo pipefail
@@ -129,101 +153,122 @@ jobs:
               "ftp", "nfs", "hls", "dash"
           ]
 
-          files = [
-              p for p in build.rglob("*")
-              if p.is_file() and p.stat().st_size < 30_000_000
-          ]
-
           configs = [
-              p for p in files
-              if p.name in (
-                  "config.h", "config_components.h",
-                  "config.mak", "config.log"
+              p for p in build.rglob("*")
+              if p.is_file()
+              and p.name in (
+                  "config.h",
+                  "config_components.h",
+                  "config.mak",
+                  "config.log"
               )
           ]
-
-          text_files = []
-          for p in files:
-              try:
-                  data = p.read_text(errors="ignore")
-                  if data:
-                      text_files.append((p, data))
-              except Exception:
-                  pass
 
           with out.open("w") as f:
               f.write("MY PLAYER SAFE PRUNING DECISION AUDIT\n")
               f.write("=" * 55 + "\n\n")
 
               f.write("OFFICIAL VLC COMMIT:\n")
-              f.write(os.environ.get("VLC_COMMIT", "pinned") + "\n\n")
+              f.write(os.environ["VLC_COMMIT"] + "\n\n")
 
-              f.write("OFFICIAL JNI COMMIT:\n")
-              f.write(os.environ.get("JNI_COMMIT", "pinned") + "\n\n")
+              f.write("OFFICIAL LIBVLCJNI COMMIT:\n")
+              f.write(os.environ["JNI_COMMIT"] + "\n\n")
 
-              f.write("BUILD CONFIGURATION FILES FOUND:\n")
-              for p in configs:
-                  f.write(str(p) + "\n")
-
-              if not configs:
-                  f.write("NONE FOUND - build configuration cannot be confirmed.\n")
+              f.write("ARMV7 BUILD CONFIGURATION FILES:\n")
+              if configs:
+                  for p in configs:
+                      f.write(str(p) + "\n")
+              else:
+                  f.write("NONE FOUND - configuration cannot be confirmed.\n")
 
               f.write("\nPROTECTED PLAYBACK FORMATS:\n")
               for item in protected:
                   f.write("KEEP: " + item + "\n")
 
-              f.write("\nCANDIDATES REQUIRING DEPENDENCY REVIEW:\n")
+              f.write("\nREMOVAL CANDIDATES - REVIEW ONLY:\n")
               for item in candidates:
                   f.write("REVIEW ONLY: " + item + "\n")
 
-              f.write("\nNETWORK MODULE PROTECTION:\n")
-              f.write("Network modules must remain unchanged.\n")
+              f.write("\nNETWORK PROTECTION:\n")
+              f.write("All default network modules must remain unchanged.\n")
               f.write("stream_out must remain unchanged.\n")
               f.write("SRT default behavior must remain unchanged.\n")
 
-              f.write("\nNETWORK CONFIGURATION REFERENCES:\n")
+              f.write("\nNETWORK SOURCE REFERENCES:\n")
+
+              source_dirs = [
+                  root / "modules" / "access",
+                  root / "modules" / "access_output",
+                  root / "modules" / "stream_out",
+                  root / "modules" / "services_discovery"
+              ]
+
               for term in network_terms:
                   hits = []
-                  for p in root.rglob("*"):
-                      if not p.is_file():
-                          continue
-                      if p.suffix not in (".c", ".h", ".am", ".mak", ".m4"):
-                          continue
-                      try:
-                          if term in p.read_text(errors="ignore").lower():
-                              hits.append(str(p.relative_to(root)))
-                      except Exception:
-                          pass
-                  f.write(term.upper() + ": " +
-                          (", ".join(hits[:8]) if hits else "No source hit") +
-                          "\n")
 
-              f.write("\nBUILD CONFIGURATION MATCHES:\n")
-              for p in configs:
-                  try:
-                      data = p.read_text(errors="ignore")
-                      f.write("\nFILE: " + str(p) + "\n")
-                      for line in data.splitlines():
-                          if re.search(
-                              r"(h264|hevc|av1|vp9|aac|mp3|ac3|eac3|dts|truehd|mpeg|wmv|vc1|vp8|wma|amr|atrac|ape|mxf|avi)",
-                              line, re.I
+                  for folder in source_dirs:
+                      if not folder.exists():
+                          continue
+
+                      for p in folder.rglob("*"):
+                          if not p.is_file():
+                              continue
+                          if p.suffix not in (
+                              ".c", ".h", ".am", ".mak"
                           ):
+                              continue
+
+                          try:
+                              if term in p.read_text(
+                                  errors="ignore"
+                              ).lower():
+                                  hits.append(
+                                      str(p.relative_to(root))
+                                  )
+                          except OSError:
+                              pass
+
+                  f.write(
+                      term.upper() + ": " +
+                      (", ".join(hits[:10]) if hits else "No source hit")
+                      + "\n"
+                  )
+
+              f.write("\nACTUAL BUILD CONFIGURATION MATCHES:\n")
+
+              pattern = re.compile(
+                  r"(h264|hevc|av1|vp9|aac|mp3|ac3|eac3|"
+                  r"dts|truehd|mpeg|wmv|vc1|vp8|wma|amr|"
+                  r"atrac|ape|mxf|avi)",
+                  re.I
+              )
+
+              for p in configs:
+                  f.write("\nFILE: " + str(p) + "\n")
+
+                  try:
+                      for line in p.read_text(
+                          errors="ignore"
+                      ).splitlines():
+                          if pattern.search(line):
                               f.write(line[:500] + "\n")
-                  except Exception:
+                  except OSError:
                       pass
 
-              f.write("\nFINAL SAFETY RULE:\n")
-              f.write("This audit does not authorize automatic removal.\n")
+              f.write("\nFINAL SAFETY DECISION:\n")
+              f.write("This report is an audit, not removal authorization.\n")
               f.write("Source references alone do not prove safe removal.\n")
-              f.write("Any uncertain component must be retained.\n")
+              f.write("Uncertain components must be retained.\n")
               f.write("No source files or build flags were modified.\n")
 
           print(out.read_text())
           PY
 
-          VLC_COMMIT="$VLC_COMMIT" JNI_COMMIT="$JNI_COMMIT" python3 audit.py
+          export VLC_COMMIT JNI_COMMIT
 
-      - name: Verify protected source directories unchanged
+          python3 audit.py
+
+      - name: Verify protected network source directories
         shell: bash
         run: |
           set -euo pipefail
@@ -237,10 +282,20 @@ jobs:
             test -d "official-vlc/$dir"
           done
 
-          echo "Protected network source directories exist."
-          echo "No pruning or source modification was performed."
+          echo "Protected network directories verified."
+          echo "No network source was modified."
 
-      - name: Upload audit report
+      - name: Verify MY Player working tree unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git -C myplayer-source diff --exit-code
+          git -C myplayer-source diff --cached --exit-code
+
+          echo "MY Player source remains unchanged."
+
+      - name: Upload safe pruning audit report
         uses: actions/upload-artifact@v4
         with:
           name: MY-Player-Safe-Pruning-Implementation-Audit
