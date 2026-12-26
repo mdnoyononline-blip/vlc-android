@@ -28,44 +28,61 @@ jobs:
       - name: Prepare audit directory
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p audit-output
-          echo "MY Player Targeted Dependency Audit" > audit-output/report.txt
-          echo "Date: $(date -u)" >> audit-output/report.txt
-          echo "Branch: myplayer-source-pruning" >> audit-output/report.txt
-          echo "" >> audit-output/report.txt
+
+          {
+            echo "MY Player Targeted Dependency Audit"
+            echo "Date: $(date -u)"
+            echo "Branch: myplayer-source-pruning"
+            echo ""
+          } > audit-output/report.txt
 
       - name: Clone official LibVLCJNI source
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           git clone https://code.videolan.org/videolan/libvlcjni.git /tmp/libvlcjni
+
           cd /tmp/libvlcjni
           git checkout 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
-          echo "LibVLCJNI commit:" >> "$GITHUB_WORKSPACE/audit-output/report.txt"
-          git rev-parse HEAD >> "$GITHUB_WORKSPACE/audit-output/report.txt"
+
+          {
+            echo "===== OFFICIAL LIBVLCJNI ====="
+            echo "Commit:"
+            git rev-parse HEAD
+            echo ""
+          } >> "$GITHUB_WORKSPACE/audit-output/report.txt"
 
       - name: Clone official VLC engine source
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           git clone https://code.videolan.org/videolan/vlc.git /tmp/vlc
+
           cd /tmp/vlc
           git checkout 84177b2273abc5c4300234e6e18b55a4d2dd5a03
-          echo "" >> "$GITHUB_WORKSPACE/audit-output/report.txt"
-          echo "VLC Engine commit:" >> "$GITHUB_WORKSPACE/audit-output/report.txt"
-          git rev-parse HEAD >> "$GITHUB_WORKSPACE/audit-output/report.txt"
+
+          {
+            echo "===== OFFICIAL VLC ENGINE ====="
+            echo "Commit:"
+            git rev-parse HEAD
+            echo ""
+          } >> "$GITHUB_WORKSPACE/audit-output/report.txt"
 
       - name: Audit requested codec references
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-output/report.txt"
-
-          echo "" >> "$REPORT"
-          echo "===== REQUESTED CODEC REFERENCES =====" >> "$REPORT"
-
           cd /tmp/vlc
+
+          {
+            echo "===== REQUESTED CODEC REFERENCES ====="
+          } >> "$REPORT"
 
           for term in \
             mpeg1 mpeg2 mpeg4 \
@@ -74,10 +91,12 @@ jobs:
             musepack monkeysaudio ape \
             mov mxf ts vob avi
           do
-            echo "" >> "$REPORT"
-            echo "--- $term ---" >> "$REPORT"
+            {
+              echo ""
+              echo "--- $term ---"
+            } >> "$REPORT"
 
-            grep -RniI \
+            if grep -RniI \
               --include='Makefile.am' \
               --include='configure.ac' \
               --include='*.mak' \
@@ -85,23 +104,22 @@ jobs:
               --include='*.h' \
               --include='*.y' \
               "$term" modules contrib/src 2>/dev/null \
-              | head -80 >> "$REPORT"
-
-            if [ "${PIPESTATUS[0]}" -eq 1 ]; then
-              echo "No matching source reference found." >> "$REPORT"
+              | head -80 >> "$REPORT"; then
+              :
+            else
+              echo "No matching reference or source path unavailable." >> "$REPORT"
             fi
           done
 
       - name: Audit required codecs and containers
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-output/report.txt"
-
-          echo "" >> "$REPORT"
-          echo "===== REQUIRED PLAYBACK COMPONENTS =====" >> "$REPORT"
-
           cd /tmp/vlc
+
+          echo "===== REQUIRED PLAYBACK COMPONENTS =====" >> "$REPORT"
 
           for term in \
             h264 hevc h265 av1 vp9 \
@@ -111,76 +129,104 @@ jobs:
             echo "" >> "$REPORT"
             echo "--- $term ---" >> "$REPORT"
 
-            grep -RniI \
+            if grep -RniI \
               --include='Makefile.am' \
               --include='configure.ac' \
               --include='*.mak' \
               --include='*.c' \
               --include='*.h' \
               "$term" modules contrib/src 2>/dev/null \
-              | head -80 >> "$REPORT"
+              | head -80 >> "$REPORT"; then
+              :
+            else
+              echo "No matching reference or source path unavailable." >> "$REPORT"
+            fi
           done
 
       - name: Audit FFmpeg decoder configuration
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-output/report.txt"
-
-          echo "" >> "$REPORT"
-          echo "===== FFMPEG BUILD RULES =====" >> "$REPORT"
-
           cd /tmp/vlc
 
-          find contrib/src/ffmpeg -type f \
-            \( -name '*.mak' -o -name 'configure*' \) \
-            -print >> "$REPORT" 2>/dev/null
+          echo "===== FFMPEG BUILD RULES =====" >> "$REPORT"
 
-          grep -RniI \
-            -E 'disable-decoder|enable-decoder|disable-demuxer|enable-demuxer|disable-parser|enable-parser' \
-            contrib/src/ffmpeg 2>/dev/null \
-            | head -300 >> "$REPORT"
+          if [ -d contrib/src/ffmpeg ]; then
+
+            find contrib/src/ffmpeg -type f \
+              \( -name '*.mak' -o -name 'configure*' \) \
+              -print >> "$REPORT" 2>/dev/null || true
+
+            if grep -RniI \
+              -E 'disable-decoder|enable-decoder|disable-demuxer|enable-demuxer|disable-parser|enable-parser' \
+              contrib/src/ffmpeg 2>/dev/null \
+              | head -300 >> "$REPORT"; then
+              :
+            else
+              echo "No matching FFmpeg build flags found." >> "$REPORT"
+            fi
+
+          else
+            echo "FFmpeg contrib source directory not found." >> "$REPORT"
+          fi
 
       - name: Audit network modules and stream_out
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-output/report.txt"
-
-          echo "" >> "$REPORT"
-          echo "===== NETWORK MODULES - READ ONLY =====" >> "$REPORT"
-
           cd /tmp/vlc
 
+          echo "===== NETWORK MODULES - READ ONLY =====" >> "$REPORT"
+
           for dir in modules/access modules/demux modules/stream_out; do
+
             echo "" >> "$REPORT"
             echo "--- $dir ---" >> "$REPORT"
-            find "$dir" -maxdepth 2 -type f \
-              \( -name 'Makefile.am' -o -name '*.c' \) \
-              -print >> "$REPORT" 2>/dev/null
+
+            if [ -d "$dir" ]; then
+              find "$dir" -maxdepth 2 -type f \
+                \( -name 'Makefile.am' -o -name '*.c' \) \
+                -print >> "$REPORT" 2>/dev/null || true
+            else
+              echo "Directory not present: $dir" >> "$REPORT"
+            fi
           done
 
           echo "" >> "$REPORT"
           echo "===== NETWORK PROTOCOL REFERENCES =====" >> "$REPORT"
 
-          grep -RniI \
-            -E 'rtsp|rtmp|srt|mms|https?|udp|rtp|ftp|ftps|sftp|nfs|hls|dash' \
-            modules/access modules/demux modules/stream_out \
-            --include='Makefile.am' --include='*.c' 2>/dev/null \
-            | head -300 >> "$REPORT"
+          for dir in modules/access modules/demux modules/stream_out; do
+
+            if [ -d "$dir" ]; then
+              if grep -RniI \
+                -E 'rtsp|rtmp|srt|mms|https?|udp|rtp|ftp|ftps|sftp|nfs|hls|dash' \
+                --include='Makefile.am' \
+                --include='*.c' \
+                "$dir" 2>/dev/null \
+                | head -300 >> "$REPORT"; then
+                :
+              else
+                echo "No matching references in $dir." >> "$REPORT"
+              fi
+            fi
+          done
 
       - name: Audit Android ABI and build configuration
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
+
           REPORT="$GITHUB_WORKSPACE/audit-output/report.txt"
 
-          echo "" >> "$REPORT"
-          echo "===== ANDROID ARMv7 BUILD CONFIGURATION =====" >> "$REPORT"
+          echo "===== ANDROID ABI BUILD CONFIGURATION =====" >> "$REPORT"
 
           cd "$GITHUB_WORKSPACE"
 
-          grep -RniI \
+          if grep -RniI \
             -E 'armeabi-v7a|arm64-v8a|ANDROID_ABI|TARGET_ABI|ABI' \
             --include='*.gradle' \
             --include='*.gradle.kts' \
@@ -189,25 +235,31 @@ jobs:
             --include='*.yml' \
             --include='*.yaml' \
             . 2>/dev/null \
-            | head -300 >> "$REPORT"
+            | head -300 >> "$REPORT"; then
+            :
+          else
+            echo "No matching Android ABI references found." >> "$REPORT"
+          fi
 
       - name: Record audit limitations and safety status
         shell: bash
         run: |
+          set -euo pipefail
+
           cat >> audit-output/report.txt <<'EOF'
 
           ===== IMPORTANT AUDIT LIMITATIONS =====
 
           This is a read-only source and build-rule audit.
-          Source references do not prove that a decoder or module
-          is included in the final ARMv7 binary.
+
+          Source references alone do not prove that a decoder,
+          demuxer, or module is included in the final ARMv7 binary.
 
           Actual generated FFmpeg configuration and compiled
-          ARMv7 plugin inventory must be examined separately
-          when available.
+          ARMv7 plugin inventory must be examined separately.
 
-          No codec or container has been approved for removal
-          by this report alone.
+          No codec or container is approved for removal by this
+          report alone.
 
           ===== SAFETY STATUS =====
 
@@ -229,4 +281,3 @@ jobs:
           path: audit-output/report.txt
           if-no-files-found: error
           retention-days: 30
-          
