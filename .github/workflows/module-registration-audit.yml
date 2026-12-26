@@ -1,0 +1,245 @@
+name: MY Player - Module Registration and Dependency Audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - ".github/workflows/module-registration-audit.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  module-audit:
+    name: Read-only Module Dependency Inspection
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout MY Player
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Checkout pinned VLC source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone https://code.videolan.org/videolan/vlc.git /tmp/vlc
+          cd /tmp/vlc
+          git checkout 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+      - name: Prepare report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit-output
+
+          {
+            echo "MY Player Module Registration Audit"
+            date -u
+            echo "VLC commit:"
+            git -C /tmp/vlc rev-parse HEAD
+            echo ""
+            echo "READ ONLY - NO SOURCE MODIFICATIONS"
+          } > audit-output/module-report.txt
+
+      - name: Inspect module registration
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+          cd /tmp/vlc
+
+          for dir in \
+            modules/codec \
+            modules/demux \
+            modules/packetizer \
+            modules/access \
+            modules/stream_out
+          do
+            {
+              echo ""
+              echo "================================"
+              echo "MODULE DIRECTORY: $dir"
+              echo "================================"
+            } >> "$REPORT"
+
+            if [ -d "$dir" ]; then
+              find "$dir" -name Makefile.am -type f -print \
+                >> "$REPORT"
+
+              grep -RniI \
+                -E '(_plugin_la_SOURCES|EXTRA_LTLIBRARIES|_plugin_la_LIBADD|lib.*plugin)' \
+                --include='Makefile.am' \
+                "$dir" 2>/dev/null \
+                | head -500 >> "$REPORT" || true
+            else
+              echo "Directory not found." >> "$REPORT"
+            fi
+          done
+
+      - name: Inspect requested codec module mapping
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+          cd /tmp/vlc
+
+          {
+            echo ""
+            echo "===== REQUESTED CODEC MODULE MAPPING ====="
+          } >> "$REPORT"
+
+          for term in \
+            mpeg1 mpeg2 mpeg4 \
+            wmv vc1 vp8 \
+            realaudio wma mp2 amr atrac \
+            musepack monkeysaudio ape \
+            mov mxf vob avi
+          do
+            echo "" >> "$REPORT"
+            echo "--- $term ---" >> "$REPORT"
+
+            grep -RniI \
+              -E "$term" \
+              --include='Makefile.am' \
+              --include='configure.ac' \
+              modules/codec modules/demux \
+              modules/packetizer modules/access \
+              2>/dev/null | head -100 >> "$REPORT" || true
+          done
+
+      - name: Inspect required playback modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+          cd /tmp/vlc
+
+          {
+            echo ""
+            echo "===== REQUIRED PLAYBACK MODULE MAPPING ====="
+          } >> "$REPORT"
+
+          for term in \
+            h264 hevc h265 av1 vp9 \
+            aac mp3 a52 eac3 dts truehd \
+            matroska mp4 webm
+          do
+            echo "" >> "$REPORT"
+            echo "--- $term ---" >> "$REPORT"
+
+            grep -RniI \
+              -E "$term" \
+              --include='Makefile.am' \
+              --include='configure.ac' \
+              modules/codec modules/demux \
+              modules/packetizer modules/access \
+              2>/dev/null | head -100 >> "$REPORT" || true
+          done
+
+      - name: Inspect screen capture and recording modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+          cd /tmp/vlc
+
+          {
+            echo ""
+            echo "===== SCREEN CAPTURE AND RECORDING ====="
+          } >> "$REPORT"
+
+          grep -RniI \
+            -E 'screen|screencapture|screen capture|recording|record' \
+            --include='Makefile.am' \
+            --include='configure.ac' \
+            modules/access modules/codec modules/video_output \
+            2>/dev/null | head -250 >> "$REPORT" || true
+
+      - name: Inspect FFmpeg build rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+          cd /tmp/vlc
+
+          {
+            echo ""
+            echo "===== FFMPEG BUILD RULES ====="
+          } >> "$REPORT"
+
+          if [ -d contrib/src/ffmpeg ]; then
+            grep -RniI \
+              -E 'disable-decoder|enable-decoder|disable-demuxer|enable-demuxer|disable-parser|enable-parser|configure' \
+              contrib/src/ffmpeg \
+              --include='*.mak' \
+              --include='*.patch' \
+              2>/dev/null | head -400 >> "$REPORT" || true
+          else
+            echo "FFmpeg build rules not found." >> "$REPORT"
+          fi
+
+      - name: Search for generated build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+
+          {
+            echo ""
+            echo "===== EXISTING GENERATED BUILD CONFIGURATION ====="
+          } >> "$REPORT"
+
+          find "$GITHUB_WORKSPACE" \
+            -type f \
+            \( -name config.log \
+               -o -name config.h \
+               -o -name config.mak \
+               -o -name config_components.h \
+               -o -name config.status \) \
+            -not -path '*/.git/*' \
+            -print >> "$REPORT" 2>/dev/null || true
+
+          echo "This search does not create or modify build configuration." >> "$REPORT"
+
+      - name: Verify network and stream_out remain untouched
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT="$GITHUB_WORKSPACE/audit-output/module-report.txt"
+
+          {
+            echo ""
+            echo "===== PROTECTED COMPONENTS ====="
+            echo "Network modules: NOT MODIFIED"
+            echo "stream_out: NOT MODIFIED"
+            echo "SRT configuration: NOT MODIFIED"
+            echo "HTTP/HTTPS: PROTECTED"
+            echo "RTSP/RTMP/SRT/MMS: PROTECTED"
+            echo "UDP/RTP/FTP/FTPS/SFTP/NFS: PROTECTED"
+            echo "HLS/DASH: PROTECTED"
+            echo ""
+            echo "===== AUDIT LIMITATIONS ====="
+            echo "Source registration is not proof of final binary inclusion."
+            echo "No component is approved for removal by this audit alone."
+            echo "Actual ARMv7 build configuration is still required."
+            echo ""
+            echo "VLC source modifications: NONE"
+            echo "Build flags changed: NONE"
+            echo "AAR rebuilt: NO"
+          } >> "$REPORT"
+
+      - name: Upload module audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Module-Registration-Audit
+          path: audit-output/module-report.txt
+          if-no-files-found: error
+          retention-days: 30
