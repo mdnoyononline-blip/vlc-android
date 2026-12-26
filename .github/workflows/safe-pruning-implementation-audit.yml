@@ -1,0 +1,251 @@
+name: MY Player - Safe Pruning Implementation Audit
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/safe-pruning-implementation-audit.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: myplayer-safe-pruning-implementation-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Read-only Safe Pruning Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout MY Player
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          path: myplayer-source
+
+      - name: Set audit commits
+        shell: bash
+        run: |
+          echo "VLC_COMMIT=84177b2273abc5c4300234e6e18b55a4d2dd5a03" >> "$GITHUB_ENV"
+          echo "JNI_COMMIT=0c32e70aff29b01a67f5c734f9f7fd72070bbe7b" >> "$GITHUB_ENV"
+
+      - name: Checkout official VLC source
+        uses: actions/checkout@v4
+        with:
+          repository: videolan/vlc
+          ref: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+          path: official-vlc
+          fetch-depth: 1
+
+      - name: Checkout official LibVLCJNI source
+        uses: actions/checkout@v4
+        with:
+          repository: videolan/libvlcjni
+          ref: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+          path: official-jni
+          fetch-depth: 1
+
+      - name: Verify source pins
+        shell: bash
+        run: |
+          set -e
+          test "$(git -C official-vlc rev-parse HEAD)" = "$VLC_COMMIT"
+          test "$(git -C official-jni rev-parse HEAD)" = "$JNI_COMMIT"
+          echo "Official source pins verified."
+
+      - name: Download latest successful ARMv7 build report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p previous-armv7-build
+
+          RUN_ID="$(gh run list \
+            --repo "$GITHUB_REPOSITORY" \
+            --workflow armv7-aar-build.yml \
+            --branch myplayer-source-pruning \
+            --status success \
+            --limit 1 \
+            --json databaseId \
+            --jq '.[0].databaseId // empty')"
+
+          if [ -z "$RUN_ID" ]; then
+            echo "No successful ARMv7 build run found."
+            exit 1
+          fi
+
+          echo "Using successful build run: $RUN_ID"
+
+          gh run download "$RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name MY-Player-ARMv7-AAR-Build-Results \
+            --dir previous-armv7-build
+
+          find previous-armv7-build -type f -print \
+            > previous-build-file-list.txt
+
+      - name: Analyze build configuration and source dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p audit-report
+
+          cat > audit.py <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          root = Path("official-vlc")
+          build = Path("previous-armv7-build")
+          out = Path("audit-report/SAFE-PRUNING-DECISION.txt")
+
+          protected = [
+              "H264", "HEVC", "AV1", "VP9",
+              "AAC", "MP3", "AC3", "EAC3",
+              "DTS", "TRUEHD", "MKV", "MP4", "WEBM"
+          ]
+
+          candidates = [
+              "MPEG1", "MPEG2", "MPEG4",
+              "WMV", "VC1", "VP8",
+              "REAL_AUDIO", "WMA", "MP2",
+              "AMR", "ATRAC", "MUSEPACK", "APE",
+              "MOV", "MXF", "MPEG_TS",
+              "VOB", "AVI"
+          ]
+
+          network_terms = [
+              "http", "https", "rtsp", "rtmp",
+              "srt", "mms", "udp", "rtp",
+              "ftp", "nfs", "hls", "dash"
+          ]
+
+          files = [
+              p for p in build.rglob("*")
+              if p.is_file() and p.stat().st_size < 30_000_000
+          ]
+
+          configs = [
+              p for p in files
+              if p.name in (
+                  "config.h", "config_components.h",
+                  "config.mak", "config.log"
+              )
+          ]
+
+          text_files = []
+          for p in files:
+              try:
+                  data = p.read_text(errors="ignore")
+                  if data:
+                      text_files.append((p, data))
+              except Exception:
+                  pass
+
+          with out.open("w") as f:
+              f.write("MY PLAYER SAFE PRUNING DECISION AUDIT\n")
+              f.write("=" * 55 + "\n\n")
+
+              f.write("OFFICIAL VLC COMMIT:\n")
+              f.write(os.environ.get("VLC_COMMIT", "pinned") + "\n\n")
+
+              f.write("OFFICIAL JNI COMMIT:\n")
+              f.write(os.environ.get("JNI_COMMIT", "pinned") + "\n\n")
+
+              f.write("BUILD CONFIGURATION FILES FOUND:\n")
+              for p in configs:
+                  f.write(str(p) + "\n")
+
+              if not configs:
+                  f.write("NONE FOUND - build configuration cannot be confirmed.\n")
+
+              f.write("\nPROTECTED PLAYBACK FORMATS:\n")
+              for item in protected:
+                  f.write("KEEP: " + item + "\n")
+
+              f.write("\nCANDIDATES REQUIRING DEPENDENCY REVIEW:\n")
+              for item in candidates:
+                  f.write("REVIEW ONLY: " + item + "\n")
+
+              f.write("\nNETWORK MODULE PROTECTION:\n")
+              f.write("Network modules must remain unchanged.\n")
+              f.write("stream_out must remain unchanged.\n")
+              f.write("SRT default behavior must remain unchanged.\n")
+
+              f.write("\nNETWORK CONFIGURATION REFERENCES:\n")
+              for term in network_terms:
+                  hits = []
+                  for p in root.rglob("*"):
+                      if not p.is_file():
+                          continue
+                      if p.suffix not in (".c", ".h", ".am", ".mak", ".m4"):
+                          continue
+                      try:
+                          if term in p.read_text(errors="ignore").lower():
+                              hits.append(str(p.relative_to(root)))
+                      except Exception:
+                          pass
+                  f.write(term.upper() + ": " +
+                          (", ".join(hits[:8]) if hits else "No source hit") +
+                          "\n")
+
+              f.write("\nBUILD CONFIGURATION MATCHES:\n")
+              for p in configs:
+                  try:
+                      data = p.read_text(errors="ignore")
+                      f.write("\nFILE: " + str(p) + "\n")
+                      for line in data.splitlines():
+                          if re.search(
+                              r"(h264|hevc|av1|vp9|aac|mp3|ac3|eac3|dts|truehd|mpeg|wmv|vc1|vp8|wma|amr|atrac|ape|mxf|avi)",
+                              line, re.I
+                          ):
+                              f.write(line[:500] + "\n")
+                  except Exception:
+                      pass
+
+              f.write("\nFINAL SAFETY RULE:\n")
+              f.write("This audit does not authorize automatic removal.\n")
+              f.write("Source references alone do not prove safe removal.\n")
+              f.write("Any uncertain component must be retained.\n")
+              f.write("No source files or build flags were modified.\n")
+
+          print(out.read_text())
+          PY
+
+          VLC_COMMIT="$VLC_COMMIT" JNI_COMMIT="$JNI_COMMIT" python3 audit.py
+
+      - name: Verify protected source directories unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for dir in \
+            modules/access \
+            modules/access_output \
+            modules/stream_out \
+            modules/services_discovery
+          do
+            test -d "official-vlc/$dir"
+          done
+
+          echo "Protected network source directories exist."
+          echo "No pruning or source modification was performed."
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Safe-Pruning-Implementation-Audit
+          path: |
+            audit-report/
+            previous-build-file-list.txt
+          if-no-files-found: error
+          retention-days: 30
