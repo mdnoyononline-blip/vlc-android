@@ -24,23 +24,38 @@ jobs:
           ref: master
           path: official-vlc-android
 
-      - name: Inspect official version and source hashes
+      - name: Inspect official LibVLC 3.7.8 configuration
         shell: bash
         run: |
           set -euo pipefail
 
           cd official-vlc-android
 
-          echo "=== OFFICIAL ANDROID VERSION ==="
-          grep -nE 'versionName|libvlcVersion' build.gradle
+          echo "======================================"
+          echo "OFFICIAL REPOSITORY COMMIT"
+          echo "======================================"
+          git log -1 --format='%H %ad %s' --date=iso
 
           echo ""
-          echo "=== LIBVLCJNI HASH ==="
+          echo "======================================"
+          echo "OFFICIAL LIBVLC VERSION"
+          echo "======================================"
+          grep -nE 'versionName|libvlcVersion' build.gradle.kts
+
+          echo ""
+          echo "======================================"
+          echo "LIBVLCJNI SOURCE REVISION"
+          echo "======================================"
           grep -n -A8 -B3 'LIBVLCJNI_TESTED_HASH' buildsystem/compile.sh
 
           echo ""
-          echo "=== OFFICIAL BUILD SOURCE HISTORY ==="
-          git log -12 --format='%H %ad %s' --date=short -- build.gradle buildsystem/compile.sh
+          echo "======================================"
+          echo "OFFICIAL SOURCE HISTORY"
+          echo "======================================"
+          git log -15 --format='%H %ad %s' --date=short -- build.gradle.kts buildsystem/compile.sh
 
           echo ""
-          echo "=== SOURCE CONFIG CHECK COMPLETE ==="
+          echo "======================================"
+          echo "CONFIGURATION INSPECTION COMPLETED"
+          echo "NO BUILD SETTINGS MODIFIED"
+          echo "======================================"
