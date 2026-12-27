@@ -1,0 +1,46 @@
+name: MY Player - LibVLC 3.7.8 Official Build Config
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/libvlc-378-official-build-config.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout official VLC Android source
+        uses: actions/checkout@v4
+        with:
+          repository: videolan/vlc-android
+          ref: master
+          path: official-vlc-android
+
+      - name: Inspect official version and source hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd official-vlc-android
+
+          echo "=== OFFICIAL ANDROID VERSION ==="
+          grep -nE 'versionName|libvlcVersion' build.gradle
+
+          echo ""
+          echo "=== LIBVLCJNI HASH ==="
+          grep -n -A8 -B3 'LIBVLCJNI_TESTED_HASH' buildsystem/compile.sh
+
+          echo ""
+          echo "=== OFFICIAL BUILD SOURCE HISTORY ==="
+          git log -12 --format='%H %ad %s' --date=short -- build.gradle buildsystem/compile.sh
+
+          echo ""
+          echo "=== SOURCE CONFIG CHECK COMPLETE ==="
