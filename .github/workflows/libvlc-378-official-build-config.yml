@@ -17,45 +17,38 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout official VLC Android source
-        uses: actions/checkout@v4
-        with:
-          repository: videolan/vlc-android
-          ref: master
-          path: official-vlc-android
-
-      - name: Inspect official LibVLC 3.7.8 configuration
+      - name: Inspect official LibVLC 3.7.8 source
         shell: bash
         run: |
           set -euo pipefail
 
-          cd official-vlc-android
+          JNI_HASH="0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
+          JNI_REPO="https://code.videolan.org/videolan/libvlcjni.git"
 
-          echo "======================================"
-          echo "OFFICIAL REPOSITORY COMMIT"
-          echo "======================================"
-          git log -1 --format='%H %ad %s' --date=iso
+          mkdir -p /tmp/jni-check
+          cd /tmp/jni-check
 
-          echo ""
-          echo "======================================"
-          echo "OFFICIAL LIBVLC VERSION"
-          echo "======================================"
-          grep -nE 'versionName|libvlcVersion' build.gradle.kts
+          git init -q
+          git remote add origin "$JNI_REPO"
 
-          echo ""
-          echo "======================================"
-          echo "LIBVLCJNI SOURCE REVISION"
-          echo "======================================"
-          grep -n -A8 -B3 'LIBVLCJNI_TESTED_HASH' buildsystem/compile.sh
+          echo "=== FETCH OFFICIAL LIBVLCJNI COMMIT ==="
+          git fetch --depth=1 origin "$JNI_HASH"
 
           echo ""
-          echo "======================================"
-          echo "OFFICIAL SOURCE HISTORY"
-          echo "======================================"
-          git log -15 --format='%H %ad %s' --date=short -- build.gradle.kts buildsystem/compile.sh
+          echo "=== VERIFIED LIBVLCJNI COMMIT ==="
+          git rev-parse FETCH_HEAD
 
           echo ""
-          echo "======================================"
-          echo "CONFIGURATION INSPECTION COMPLETED"
-          echo "NO BUILD SETTINGS MODIFIED"
-          echo "======================================"
+          echo "=== OFFICIAL get-vlc.sh ==="
+          git show FETCH_HEAD:buildsystem/get-vlc.sh \
+            | tee /tmp/get-vlc-official.txt
+
+          echo ""
+          echo "=== VLC ENGINE SOURCE REFERENCES ==="
+          grep -nEi \
+            'VLC_REPOSITORY|VLC_VERSION|VLC_HASH|VLC_COMMIT|VLC_BRANCH|git.*checkout|git.*reset|git.*fetch|git.*clone' \
+            /tmp/get-vlc-official.txt || true
+
+          echo ""
+          echo "=== INSPECTION COMPLETED ==="
+          echo "NO SOURCE FILES MODIFIED"
