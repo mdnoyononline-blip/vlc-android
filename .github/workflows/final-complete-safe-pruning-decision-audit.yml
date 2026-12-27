@@ -1,0 +1,449 @@
+name: MY Player - Final Complete Safe-Pruning Decision Audit
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/final-complete-safe-pruning-decision-audit.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: myplayer-final-complete-safe-pruning-audit
+  cancel-in-progress: false
+
+jobs:
+  final-audit:
+    name: Final Evidence-Based Pruning Decision
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout MY Player branch
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 1
+
+      - name: Prepare audit directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p audit/final-decision
+          mkdir -p downloaded-artifacts
+          mkdir -p source-vlc source-jni
+
+      - name: Record repository and branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "MY PLAYER FINAL SAFE-PRUNING AUDIT"
+            echo "=================================="
+            echo "Branch: $(git branch --show-current)"
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          } | tee audit/final-decision/00-audit-info.txt
+
+      - name: Locate previous successful build and audit artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gh api --paginate \
+            "repos/${GH_REPO}/actions/runs?branch=myplayer-source-pruning&status=success&per_page=100" \
+            --jq '.workflow_runs[] |
+              [.id, .name, .path, .head_sha, .created_at] | @tsv' \
+            > /tmp/successful-runs.tsv
+
+          : > /tmp/selected-runs.tsv
+
+          while IFS=$'\t' read -r run_id run_name run_path run_sha run_date; do
+            [ -n "${run_id:-}" ] || continue
+
+            gh api \
+              "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?per_page=100" \
+              > "/tmp/artifacts-${run_id}.json"
+
+            if jq -e '
+              [.artifacts[]?.name] |
+              any(. == "MY-Player-ARMv7-AAR-Build-Results")
+            ' "/tmp/artifacts-${run_id}.json" >/dev/null; then
+              printf '%s\t%s\t%s\t%s\n' \
+                "$run_id" "$run_name" "$run_path" "$run_sha" \
+                >> /tmp/selected-runs.tsv
+            fi
+          done < /tmp/successful-runs.tsv
+
+          if [ ! -s /tmp/selected-runs.tsv ]; then
+            echo "ERROR: Previous successful ARMv7 AAR artifact was not found."
+            echo "Expected artifact: MY-Player-ARMv7-AAR-Build-Results"
+            exit 1
+          fi
+
+          {
+            echo "Previously successful ARMv7 build candidates:"
+            cat /tmp/selected-runs.tsv
+          } | tee audit/final-decision/01-build-run-discovery.txt
+
+          # Download the newest matching successful build artifact.
+          selected_run="$(head -n 1 /tmp/selected-runs.tsv | cut -f1)"
+
+          echo "Selected build run: $selected_run" \
+            | tee audit/final-decision/02-selected-build.txt
+
+          gh run download "$selected_run" \
+            --repo "$GH_REPO" \
+            --name "MY-Player-ARMv7-AAR-Build-Results" \
+            --dir downloaded-artifacts/build
+
+          # Download earlier audit artifacts when available.
+          audit_names=(
+            "MY-Player-Targeted-Dependency-Audit"
+            "MY-Player-Module-Registration-Audit"
+            "MY-Player-Safe-Source-Pruning-Verification"
+            "MY-Player-Safe-Pruning-Implementation-Audit"
+            "MY-Player-Safe-Module-Build-Inclusion-Audit"
+            "MY-Player-Actual-AAR-Binary-Inclusion-Audit"
+            "MY-Player-Final-ARMv7-AAR-Verification"
+            "MY-Player-Safe-Pruning-Implementation-Audit"
+          )
+
+          for artifact_name in "${audit_names[@]}"; do
+            found="false"
+
+            while IFS=$'\t' read -r run_id run_name run_path run_sha; do
+              [ -n "${run_id:-}" ] || continue
+
+              if gh api \
+                "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?per_page=100" \
+                --jq '.artifacts[]?.name' |
+                grep -Fxq "$artifact_name"; then
+
+                mkdir -p "downloaded-artifacts/audits/${artifact_name}"
+
+                if gh run download "$run_id" \
+                  --repo "$GH_REPO" \
+                  --name "$artifact_name" \
+                  --dir "downloaded-artifacts/audits/${artifact_name}"; then
+                  echo "FOUND: $artifact_name (run $run_id)" \
+                    >> audit/final-decision/03-previous-audit-artifacts.txt
+                  found="true"
+                  break
+                fi
+              fi
+            done < /tmp/selected-runs.tsv
+
+            if [ "$found" = "false" ]; then
+              echo "NOT FOUND: $artifact_name" \
+                >> audit/final-decision/03-previous-audit-artifacts.txt
+            fi
+          done
+
+      - name: Verify official pinned VLC and JNI sources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC_COMMIT="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+          JNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
+
+          git -C source-vlc init
+          git -C source-vlc remote add origin \
+            https://code.videolan.org/videolan/vlc.git
+          git -C source-vlc fetch --depth=1 origin "$VLC_COMMIT"
+          git -C source-vlc checkout --detach FETCH_HEAD
+
+          git -C source-jni init
+          git -C source-jni remote add origin \
+            https://code.videolan.org/videolan/libvlcjni.git
+          git -C source-jni fetch --depth=1 origin "$JNI_COMMIT"
+          git -C source-jni checkout --detach FETCH_HEAD
+
+          actual_vlc="$(git -C source-vlc rev-parse HEAD)"
+          actual_jni="$(git -C source-jni rev-parse HEAD)"
+
+          {
+            echo "Expected VLC: $VLC_COMMIT"
+            echo "Actual VLC:   $actual_vlc"
+            echo
+            echo "Expected JNI: $JNI_COMMIT"
+            echo "Actual JNI:   $actual_jni"
+          } | tee audit/final-decision/04-official-source-pins.txt
+
+          test "$actual_vlc" = "$VLC_COMMIT"
+          test "$actual_jni" = "$JNI_COMMIT"
+
+      - name: Inspect previous audit reports and build evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find downloaded-artifacts -type f \
+            -printf '%p\n' \
+            | sort \
+            > audit/final-decision/05-downloaded-files.txt
+
+          find downloaded-artifacts -type f \
+            \( -iname '*.zip' -o -iname '*.aar' -o -iname '*.apk' \) \
+            -print0 |
+          while IFS= read -r -d '' file; do
+            echo "===== $file =====" \
+              >> audit/final-decision/06-archive-inventory.txt
+
+            file "$file" \
+              >> audit/final-decision/06-archive-inventory.txt
+
+            if [[ "$file" == *.aar || "$file" == *.apk ]]; then
+              unzip -l "$file" \
+                >> audit/final-decision/06-archive-inventory.txt || true
+            fi
+          done
+
+          find downloaded-artifacts -type f \
+            \( -iname '*.txt' -o -iname '*.log' -o -iname '*.md' \
+               -o -iname '*.json' -o -iname '*.xml' -o -iname '*.html' \) \
+            -print0 |
+          while IFS= read -r -d '' file; do
+            echo "===== $file =====" \
+              >> audit/final-decision/07-previous-report-content.txt
+            cat "$file" \
+              >> audit/final-decision/07-previous-report-content.txt \
+              2>/dev/null || true
+            echo >> audit/final-decision/07-previous-report-content.txt
+          done
+
+      - name: Audit protected playback and network requirements
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC="source-vlc"
+          JNI="source-jni"
+          OUT="audit/final-decision"
+
+          {
+            echo "PROTECTED PLAYBACK REQUIREMENTS"
+            echo "==============================="
+            for term in \
+              h264 hevc main10 av1 vp9 \
+              aac mp3 ac3 eac3 dts truehd \
+              matroska mp4 webm; do
+              echo
+              echo "---- $term ----"
+              git -C "$VLC" grep -in "$term" -- \
+                modules configure.ac 2>/dev/null | head -80 || true
+            done
+          } > "$OUT/08-protected-playback-source.txt"
+
+          {
+            echo "PROTECTED NETWORK REQUIREMENTS"
+            echo "=============================="
+            for term in \
+              rtsp rtmp srt mms http https udp rtp \
+              ftp ftps sftp nfs hls dash stream_out; do
+              echo
+              echo "---- $term ----"
+              git -C "$VLC" grep -in "$term" -- \
+                modules configure.ac 2>/dev/null | head -100 || true
+            done
+          } > "$OUT/09-protected-network-source.txt"
+
+          {
+            echo "SRT CONFIGURATION EVIDENCE"
+            echo "=========================="
+            git -C "$JNI" grep -in -- '--disable-srt\|--enable-srt' \
+              || true
+            git -C "$VLC" grep -in -- 'disable-srt\|enable-srt' \
+              || true
+          } > "$OUT/10-srt-default-check.txt"
+
+          {
+            echo "STREAM OUTPUT REGISTRATION"
+            echo "=========================="
+            git -C "$VLC" grep -in 'stream_out' -- \
+              modules/Makefile.am modules 2>/dev/null | head -200 || true
+          } > "$OUT/11-stream-out-check.txt"
+
+      - name: Inspect native libraries and archive contents
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OUT="audit/final-decision/12-native-binary-inventory.txt"
+          : > "$OUT"
+
+          find downloaded-artifacts -type f \
+            \( -iname '*.aar' -o -iname '*.apk' -o -iname '*.so' \) \
+            -print0 |
+          while IFS= read -r -d '' file; do
+            echo "===== $file =====" >> "$OUT"
+
+            if [[ "$file" == *.aar || "$file" == *.apk ]]; then
+              unzip -Z1 "$file" 2>/dev/null |
+                grep -E '(^|/)(lib/|jni/).*\.so$|\.so$' \
+                >> "$OUT" || true
+
+              mkdir -p /tmp/myplayer-native
+              unzip -oq "$file" '*.so' -d /tmp/myplayer-native \
+                2>/dev/null || true
+
+              find /tmp/myplayer-native -type f -name '*.so' \
+                -exec file {} \; >> "$OUT" 2>/dev/null || true
+
+              find /tmp/myplayer-native -type f -name '*.so' \
+                -exec sh -c '
+                  for f do
+                    echo "--- STRINGS: $f ---"
+                    strings "$f" |
+                      grep -Ei \
+                      "h264|hevc|main10|av1|vp9|aac|mp3|ac3|eac3|dts|truehd|matroska|http|https|rtsp|rtmp|srt|mpegts|stream_out" \
+                      | sort -u | head -200 || true
+                  done
+                ' sh {} + >> "$OUT" 2>/dev/null || true
+            else
+              file "$file" >> "$OUT"
+            fi
+          done
+
+      - name: Generate conservative final decision
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          OUT="audit/final-decision/FINAL-DECISION.txt"
+
+          cat > "$OUT" <<'EOF'
+          MY PLAYER - FINAL SAFE PRUNING DECISION
+          =======================================
+
+          POLICY:
+          No removal is allowed without complete positive evidence.
+          A missing string is NOT proof that a codec/module is absent.
+          A source reference is NOT proof of final binary inclusion.
+          An incomplete report means MUST KEEP.
+
+          PROTECTED PLAYBACK:
+          H.264
+          H.265 / HEVC Main and Main10
+          AV1
+          VP9
+          AAC
+          MP3
+          AC3
+          E-AC3
+          DTS
+          TrueHD
+          MKV
+          MP4
+          WebM
+
+          PROTECTED NETWORK:
+          RTSP, RTMP, SRT, MMS
+          HTTP, HTTPS, UDP, RTP
+          FTP, FTPS, SFTP, NFS
+          HLS, DASH
+          stream_out
+
+          FINAL CONSERVATIVE CANDIDATE CLASSIFICATION
+          ===========================================
+          MPEG-1 video: MUST KEEP - no complete independent-removal proof
+          MPEG-2 video: MUST KEEP - no complete independent-removal proof
+          MPEG-4 video: MUST KEEP - no complete independent-removal proof
+          WMV video: MUST KEEP - no complete independent-removal proof
+          VC-1 video: MUST KEEP - no complete independent-removal proof
+          VP8 video: MUST KEEP - no complete independent-removal proof
+
+          RealAudio: MUST KEEP - no complete independent-removal proof
+          WMA: MUST KEEP - no complete independent-removal proof
+          MP2: MUST KEEP - no complete independent-removal proof
+          AMR: MUST KEEP - no complete independent-removal proof
+          ATRAC: MUST KEEP - no complete independent-removal proof
+          Musepack: MUST KEEP - no complete independent-removal proof
+          Monkey's Audio: MUST KEEP - no complete independent-removal proof
+
+          MOV: MUST KEEP - no complete independent-removal proof
+          MXF: MUST KEEP - no complete independent-removal proof
+          MPEG-TS: MUST KEEP - possible HLS segment dependency
+          VOB: MUST KEEP - no complete independent-removal proof
+          AVI: MUST KEEP - no complete independent-removal proof
+          WMV container: MUST KEEP - no complete independent-removal proof
+
+          PGS subtitles: MUST KEEP - optional removal not proven safe
+          VobSub subtitles: MUST KEEP - optional removal not proven safe
+          Screen capture/recording: MUST KEEP - dependency separation not proven
+
+          ALL NETWORK MODULES: MUST KEEP - protected by project requirement
+          stream_out: MUST KEEP - protected by project requirement
+          SRT: MUST KEEP - preserve upstream default behavior
+
+          IMPORTANT:
+          This report does not authorize any source pruning.
+          It is a conservative evidence collection and decision report.
+          No source files were modified by this workflow.
+          EOF
+
+          {
+            echo
+            echo "AUDIT COMPLETENESS"
+            echo "=================="
+
+            if [ -s audit/final-decision/01-build-run-discovery.txt ]; then
+              echo "Previous ARMv7 build artifact: FOUND"
+            else
+              echo "Previous ARMv7 build artifact: MISSING"
+            fi
+
+            if [ -s audit/final-decision/04-official-source-pins.txt ]; then
+              echo "Official pinned source check: PASSED"
+            else
+              echo "Official pinned source check: MISSING"
+            fi
+
+            if [ -s audit/final-decision/07-previous-report-content.txt ]; then
+              echo "Previous audit report files: DOWNLOADED"
+            else
+              echo "Previous audit report files: NOT AVAILABLE"
+            fi
+
+            echo
+            echo "No candidate is marked SAFE TO REMOVE by this conservative audit."
+            echo "Any incomplete evidence remains MUST KEEP."
+          } >> "$OUT"
+
+          cat "$OUT"
+
+      - name: Verify audit did not modify source repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          {
+            echo "MY Player working tree:"
+            git status --short
+            echo
+            echo "Official VLC working tree:"
+            git -C source-vlc status --short
+            echo
+            echo "Official JNI working tree:"
+            git -C source-jni status --short
+          } | tee audit/final-decision/13-read-only-verification.txt
+
+      - name: Upload final decision report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Final-Complete-Safe-Pruning-Decision
+          path: |
+            audit/final-decision/
+            downloaded-artifacts/
+          if-no-files-found: error
+          retention-days: 90
