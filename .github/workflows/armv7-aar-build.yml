@@ -21,6 +21,11 @@ jobs:
       ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
       NDK_VERSION: 21.4.7075529
 
+      LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      LIBVLCJNI_BRANCH: libvlcjni-3.x
+      VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+      VLC_BRANCH: 3.0.x
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -32,7 +37,7 @@ jobs:
       - name: Git and NDK preflight
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global user.name "MY Player Build"
@@ -40,15 +45,26 @@ jobs:
 
           mkdir -p build-report
 
-          echo "Branch: $(git branch --show-current)" \
-            | tee build-report/preflight.txt
-
-          echo "Commit: $(git rev-parse HEAD)" \
-            | tee -a build-report/preflight.txt
+          {
+            echo "Branch: $(git branch --show-current)"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Expected LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
+            echo "Expected LibVLCJNI branch: $LIBVLCJNI_BRANCH"
+            echo "Expected VLC Engine: $VLC_TESTED_HASH"
+            echo "Expected VLC branch: $VLC_BRANCH"
+          } | tee build-report/preflight.txt
 
           test -f "$ANDROID_NDK/ndk-build"
           "$ANDROID_NDK/ndk-build" --version \
             | tee -a build-report/preflight.txt
+
+          echo ""
+          echo "Checking official LibVLCJNI pin in compile.sh..."
+
+          grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
+          grep -Fq "$LIBVLCJNI_BRANCH" buildsystem/compile.sh
+
+          echo "PASS: Official LibVLCJNI pin found."
 
       - name: Clean previous build
         shell: bash
@@ -78,6 +94,55 @@ jobs:
             | tee build-report/native-status.txt
 
           exit 0
+
+      - name: Verify actual official source commits
+        id: source
+        if: always()
+        shell: bash
+        run: |
+          set +e
+
+          mkdir -p build-report
+
+          JNI_STATUS="MISSING"
+          VLC_STATUS="MISSING"
+          JNI_ACTUAL="NOT_FOUND"
+          VLC_ACTUAL="NOT_FOUND"
+
+          if [ -d libvlcjni/.git ]; then
+            JNI_ACTUAL="$(git -C libvlcjni rev-parse HEAD 2>/dev/null)"
+            echo "Actual LibVLCJNI commit: $JNI_ACTUAL"
+
+            if [ "$JNI_ACTUAL" = "$LIBVLCJNI_TESTED_HASH" ]; then
+              JNI_STATUS="PASS"
+            else
+              JNI_STATUS="FAIL"
+            fi
+          fi
+
+          if [ -d libvlcjni/vlc/.git ]; then
+            VLC_ACTUAL="$(git -C libvlcjni/vlc rev-parse HEAD 2>/dev/null)"
+            echo "Actual VLC Engine commit: $VLC_ACTUAL"
+
+            if [ "$VLC_ACTUAL" = "$VLC_TESTED_HASH" ]; then
+              VLC_STATUS="PASS"
+            else
+              VLC_STATUS="FAIL"
+            fi
+          fi
+
+          {
+            echo "Expected LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
+            echo "Actual LibVLCJNI: $JNI_ACTUAL"
+            echo "LibVLCJNI verification: $JNI_STATUS"
+            echo ""
+            echo "Expected VLC Engine: $VLC_TESTED_HASH"
+            echo "Actual VLC Engine: $VLC_ACTUAL"
+            echo "VLC Engine verification: $VLC_STATUS"
+          } | tee build-report/official-source-verification.txt
+
+          echo "jni_status=$JNI_STATUS" >> "$GITHUB_OUTPUT"
+          echo "vlc_status=$VLC_STATUS" >> "$GITHUB_OUTPUT"
 
       - name: Collect actual FFmpeg build configuration
         if: always()
@@ -127,6 +192,7 @@ jobs:
                 -o -name "config.asm" \
               \) \
               -path "*/ffmpeg/*" \
+              -not -path "./build-report/*" \
               -print0 2>/dev/null
           )
 
@@ -244,6 +310,8 @@ jobs:
           {
             echo "Native exit code: ${{ steps.native.outputs.exit_code }}"
             echo "Native libraries found: ${{ steps.verify.outputs.found_count }}"
+            echo "LibVLCJNI source verification: ${{ steps.source.outputs.jni_status }}"
+            echo "VLC Engine source verification: ${{ steps.source.outputs.vlc_status }}"
             echo "AAR found: ${{ steps.aar.outputs.aar_found }}"
             echo "AAR libvlc.so: ${{ steps.aar.outputs.AAR_LIBVLC }}"
             echo "AAR libvlcjni.so: ${{ steps.aar.outputs.AAR_JNI }}"
@@ -270,6 +338,8 @@ jobs:
         run: |
           NATIVE="${{ steps.native.outputs.exit_code }}"
           FOUND="${{ steps.verify.outputs.found_count }}"
+          JNI_STATUS="${{ steps.source.outputs.jni_status }}"
+          VLC_STATUS="${{ steps.source.outputs.vlc_status }}"
           AAR="${{ steps.aar.outputs.aar_found }}"
           LIBVLC="${{ steps.aar.outputs.AAR_LIBVLC }}"
           JNI="${{ steps.aar.outputs.AAR_JNI }}"
@@ -279,6 +349,16 @@ jobs:
 
           if [ "$NATIVE" != "0" ]; then
             echo "FAIL: Native build failed."
+            FAILED=1
+          fi
+
+          if [ "$JNI_STATUS" != "PASS" ]; then
+            echo "FAIL: Official LibVLCJNI commit mismatch."
+            FAILED=1
+          fi
+
+          if [ "$VLC_STATUS" != "PASS" ]; then
+            echo "FAIL: Official VLC Engine commit mismatch."
             FAILED=1
           fi
 
@@ -312,4 +392,4 @@ jobs:
             exit 1
           fi
 
-          echo "SUCCESS: ARMv7 native build and AAR verified."
+          echo "SUCCESS: Official LibVLC 3.7.8 source pins, ARMv7 native build and AAR verified."
