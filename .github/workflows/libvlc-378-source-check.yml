@@ -1,0 +1,64 @@
+name: MY Player - LibVLC 3.7.8 Official Source Check
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/libvlc-378-source-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  source-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Find official LibVLCJNI 3.7.8 tags
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPO="https://code.videolan.org/videolan/libvlcjni.git"
+
+          echo "=== OFFICIAL LIBVLCJNI 3.7.8 TAGS ==="
+
+          git ls-remote --tags --refs "$REPO" \
+            | grep -E '3[.]7[.]8' \
+            | tee /tmp/libvlc-tags.txt || true
+
+          if [ ! -s /tmp/libvlc-tags.txt ]; then
+            echo "ERROR: No official tag containing 3.7.8 was found."
+            echo "=== AVAILABLE 3.7 TAGS ==="
+            git ls-remote --tags --refs "$REPO" \
+              | grep -E '3[.]7[.]' | tail -30 || true
+            exit 1
+          fi
+
+          while read -r SHA REF; do
+            TAG="${REF#refs/tags/}"
+
+            echo ""
+            echo "======================================"
+            echo "TAG: $TAG"
+            echo "COMMIT: $SHA"
+            echo "======================================"
+
+            mkdir -p /tmp/libvlc-check
+            cd /tmp/libvlc-check
+
+            git init -q
+            git remote add origin "$REPO"
+            git fetch --depth=1 origin "$REF"
+
+            echo "=== OFFICIAL get-vlc.sh ==="
+            git show FETCH_HEAD:buildsystem/get-vlc.sh \
+              | tee "/tmp/get-vlc-${TAG//\//_}.txt" \
+              | sed -n '1,240p'
+
+            cd /
+            rm -rf /tmp/libvlc-check
+          done < /tmp/libvlc-tags.txt
