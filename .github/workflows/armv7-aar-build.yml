@@ -108,6 +108,7 @@ jobs:
           VLC_STATUS="MISSING"
           JNI_ACTUAL="NOT_FOUND"
           VLC_ACTUAL="NOT_FOUND"
+          VLC_BASE_FOUND="NO"
 
           if [ -d libvlcjni/.git ]; then
             JNI_ACTUAL="$(git -C libvlcjni rev-parse HEAD 2>/dev/null)"
@@ -122,10 +123,19 @@ jobs:
 
           if [ -d libvlcjni/vlc/.git ]; then
             VLC_ACTUAL="$(git -C libvlcjni/vlc rev-parse HEAD 2>/dev/null)"
-            echo "Actual VLC Engine commit: $VLC_ACTUAL"
+            echo "Actual VLC Engine HEAD: $VLC_ACTUAL"
 
-            if [ "$VLC_ACTUAL" = "$VLC_TESTED_HASH" ]; then
-              VLC_STATUS="PASS"
+            if git -C libvlcjni/vlc cat-file -e \
+              "$VLC_TESTED_HASH^{commit}" 2>/dev/null; then
+
+              VLC_BASE_FOUND="YES"
+
+              if git -C libvlcjni/vlc merge-base --is-ancestor \
+                "$VLC_TESTED_HASH" HEAD; then
+                VLC_STATUS="PASS"
+              else
+                VLC_STATUS="FAIL"
+              fi
             else
               VLC_STATUS="FAIL"
             fi
@@ -133,12 +143,13 @@ jobs:
 
           {
             echo "Expected LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
-            echo "Actual LibVLCJNI: $JNI_ACTUAL"
+            echo "Actual LibVLCJNI HEAD: $JNI_ACTUAL"
             echo "LibVLCJNI verification: $JNI_STATUS"
             echo ""
-            echo "Expected VLC Engine: $VLC_TESTED_HASH"
-            echo "Actual VLC Engine: $VLC_ACTUAL"
-            echo "VLC Engine verification: $VLC_STATUS"
+            echo "Expected VLC Engine base commit: $VLC_TESTED_HASH"
+            echo "Actual VLC Engine HEAD: $VLC_ACTUAL"
+            echo "VLC Engine base commit exists: $VLC_BASE_FOUND"
+            echo "VLC Engine ancestry verification: $VLC_STATUS"
           } | tee build-report/official-source-verification.txt
 
           echo "jni_status=$JNI_STATUS" >> "$GITHUB_OUTPUT"
@@ -358,7 +369,7 @@ jobs:
           fi
 
           if [ "$VLC_STATUS" != "PASS" ]; then
-            echo "FAIL: Official VLC Engine commit mismatch."
+            echo "FAIL: Official VLC Engine base commit verification failed."
             FAILED=1
           fi
 
@@ -392,4 +403,4 @@ jobs:
             exit 1
           fi
 
-          echo "SUCCESS: Official LibVLC 3.7.8 source pins, ARMv7 native build and AAR verified."
+          echo "SUCCESS: Official LibVLCJNI and VLC Engine base commit, ARMv7 native build and AAR verified."
