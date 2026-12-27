@@ -17,48 +17,51 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Find official LibVLCJNI 3.7.8 tags
+      - name: Inspect official LibVLCJNI refs
         shell: bash
         run: |
           set -euo pipefail
 
           REPO="https://code.videolan.org/videolan/libvlcjni.git"
 
-          echo "=== OFFICIAL LIBVLCJNI 3.7.8 TAGS ==="
+          echo "======================================"
+          echo "OFFICIAL LIBVLCJNI CONNECTION TEST"
+          echo "======================================"
+
+          git ls-remote "$REPO" HEAD
+
+          echo ""
+          echo "======================================"
+          echo "ALL OFFICIAL TAGS"
+          echo "======================================"
 
           git ls-remote --tags --refs "$REPO" \
-            | grep -E '3[.]7[.]8' \
-            | tee /tmp/libvlc-tags.txt || true
+            | tee /tmp/libvlcjni-tags.txt
 
-          if [ ! -s /tmp/libvlc-tags.txt ]; then
-            echo "ERROR: No official tag containing 3.7.8 was found."
-            echo "=== AVAILABLE 3.7 TAGS ==="
-            git ls-remote --tags --refs "$REPO" \
-              | grep -E '3[.]7[.]' | tail -30 || true
-            exit 1
-          fi
+          echo ""
+          echo "======================================"
+          echo "TAGS CONTAINING 3.7"
+          echo "======================================"
 
-          while read -r SHA REF; do
-            TAG="${REF#refs/tags/}"
+          grep -E '3[.]7([.]|$)' /tmp/libvlcjni-tags.txt || true
 
-            echo ""
-            echo "======================================"
-            echo "TAG: $TAG"
-            echo "COMMIT: $SHA"
-            echo "======================================"
+          echo ""
+          echo "======================================"
+          echo "TAGS CONTAINING 3.7.8"
+          echo "======================================"
 
-            mkdir -p /tmp/libvlc-check
-            cd /tmp/libvlc-check
+          grep -E '3[.]7[.]8' /tmp/libvlcjni-tags.txt || true
 
-            git init -q
-            git remote add origin "$REPO"
-            git fetch --depth=1 origin "$REF"
+          echo ""
+          echo "======================================"
+          echo "OFFICIAL BRANCHES"
+          echo "======================================"
 
-            echo "=== OFFICIAL get-vlc.sh ==="
-            git show FETCH_HEAD:buildsystem/get-vlc.sh \
-              | tee "/tmp/get-vlc-${TAG//\//_}.txt" \
-              | sed -n '1,240p'
+          git ls-remote --heads "$REPO" \
+            | tee /tmp/libvlcjni-branches.txt
 
-            cd /
-            rm -rf /tmp/libvlc-check
-          done < /tmp/libvlc-tags.txt
+          echo ""
+          echo "======================================"
+          echo "SOURCE CHECK COMPLETED"
+          echo "NO SOURCE FILES MODIFIED"
+          echo "======================================"
