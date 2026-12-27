@@ -1,0 +1,374 @@
+name: MY Player - Safe Module Build Inclusion Audit
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - myplayer-source-pruning
+    paths:
+      - '.github/workflows/safe-module-build-inclusion-audit.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: myplayer-safe-module-build-inclusion-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Verify Module Registration and Build Evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      VLC_COMMIT: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+      JNI_COMMIT: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      SOURCE_BRANCH: myplayer-source-pruning
+      BUILD_WORKFLOW_NAME: MY Player - ARMv7 Native and AAR Build
+      BUILD_ARTIFACT_NAME: MY-Player-ARMv7-AAR-Build-Results
+
+    steps:
+      - name: Checkout MY Player branch
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          path: myplayer-source
+
+      - name: Install audit tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git python3 unzip
+
+      - name: Checkout official VLC source at pinned commit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p official-vlc
+          git -C official-vlc init
+          git -C official-vlc remote add origin \
+            https://code.videolan.org/videolan/vlc.git
+
+          git -C official-vlc fetch --depth=1 origin "$VLC_COMMIT"
+          git -C official-vlc checkout --detach FETCH_HEAD
+
+          ACTUAL="$(git -C official-vlc rev-parse HEAD)"
+          test "$ACTUAL" = "$VLC_COMMIT"
+
+          echo "VLC source commit verified: $ACTUAL"
+
+      - name: Checkout official LibVLCJNI source at pinned commit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p official-jni
+          git -C official-jni init
+          git -C official-jni remote add origin \
+            https://code.videolan.org/videolan/libvlcjni.git
+
+          git -C official-jni fetch --depth=1 origin "$JNI_COMMIT"
+          git -C official-jni checkout --detach FETCH_HEAD
+
+          ACTUAL="$(git -C official-jni rev-parse HEAD)"
+          test "$ACTUAL" = "$JNI_COMMIT"
+
+          echo "LibVLCJNI source commit verified: $ACTUAL"
+
+      - name: Locate latest successful ARMv7 build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          RUN_ID="$(
+            gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${SOURCE_BRANCH}&status=success&per_page=100" \
+              --jq \
+              '.workflow_runs[]
+               | select(.name == "MY Player - ARMv7 Native and AAR Build")
+               | .id' | head -n 1
+          )"
+
+          if [ -z "$RUN_ID" ]; then
+            echo "No successful ARMv7 build workflow was found."
+            echo "Check the build workflow name and branch."
+            exit 1
+          fi
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Found successful build run: $RUN_ID"
+
+      - name: Download previous ARMv7 build evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p previous-armv7-build
+
+          gh run download "${{ steps.build.outputs.run_id }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name "$BUILD_ARTIFACT_NAME" \
+            --dir previous-armv7-build
+
+          if [ -z "$(find previous-armv7-build -type f -print -quit)" ]; then
+            echo "Downloaded build artifact is empty."
+            exit 1
+          fi
+
+          find previous-armv7-build -type f \
+            | sort > previous-build-file-list.txt
+
+      - name: Audit module registration and build evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p audit
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("official-vlc")
+          build = Path("previous-armv7-build")
+          report = []
+
+          candidates = {
+              "Video": [
+                  "mpeg1", "mpeg2", "mpeg4", "wmv",
+                  "vc1", "vp8"
+              ],
+              "Audio": [
+                  "realaudio", "wma", "mp2", "amr",
+                  "atrac", "musepack", "monkeysaudio",
+                  "ape"
+              ],
+              "Containers": [
+                  "mov", "mxf", "mpegts", "ts",
+                  "vob", "avi"
+              ],
+              "Protected playback": [
+                  "h264", "avcodec", "hevc", "h265",
+                  "av1", "vp9", "aac", "mp3",
+                  "a52", "eac3", "dts", "truehd",
+                  "mkv", "mp4", "webm"
+              ],
+              "Network protection": [
+                  "http", "https", "rtsp", "rtmp",
+                  "srt", "mms", "udp", "rtp",
+                  "ftp", "nfs", "hls", "dash",
+                  "stream_out"
+              ]
+          }
+
+          source_files = []
+          for folder in ("modules", "configure.ac"):
+              path = root / folder
+              if path.is_file():
+                  source_files.append(path)
+              elif path.is_dir():
+                  source_files.extend(
+                      p for p in path.rglob("*")
+                      if p.is_file()
+                      and p.suffix in (
+                          ".c", ".h", ".am", ".in",
+                          ".m4", ".mk", ".ac"
+                      )
+                  )
+
+          config_files = [
+              p for p in build.rglob("*")
+              if p.is_file()
+              and p.name in (
+                  "config.h",
+                  "config_components.h",
+                  "config.mak",
+                  "config.log",
+                  "config.asm"
+              )
+          ]
+
+          report.append("MY PLAYER - SAFE MODULE BUILD INCLUSION AUDIT")
+          report.append("=" * 65)
+          report.append("")
+          report.append("OFFICIAL SOURCE CHECKOUT")
+          report.append(f"VLC commit: {root}")
+          report.append(f"Source files scanned: {len(source_files)}")
+          report.append("")
+          report.append("ARMv7 BUILD EVIDENCE")
+          report.append(f"Configuration files found: {len(config_files)}")
+
+          if not config_files:
+              report.append(
+                  "WARNING: No recognized FFmpeg configuration files "
+                  "were found in the downloaded artifact."
+              )
+
+          config_text = []
+          for path in config_files:
+              try:
+                  data = path.read_text(errors="replace")
+                  config_text.append((path, data))
+              except OSError:
+                  pass
+
+          report.append("")
+          report.append("CONFIGURATION EVIDENCE BY CANDIDATE")
+          report.append("-" * 65)
+
+          for category, names in candidates.items():
+              report.append("")
+              report.append(f"[{category}]")
+
+              for name in names:
+                  pattern = re.compile(
+                      r"(?<![A-Za-z0-9_])"
+                      + re.escape(name)
+                      + r"(?![A-Za-z0-9_])",
+                      re.IGNORECASE
+                  )
+
+                  hits = []
+                  for path, data in config_text:
+                      for number, line in enumerate(
+                          data.splitlines(), 1
+                      ):
+                          if pattern.search(line):
+                              hits.append(
+                                  f"{path}:{number}: {line.strip()}"
+                              )
+
+                  if hits:
+                      report.append(f"{name}: CONFIG REFERENCE FOUND")
+                      for hit in hits[:5]:
+                          report.append(f"  {hit}")
+                  else:
+                      report.append(
+                          f"{name}: NO CONFIG REFERENCE FOUND "
+                          "(not proof of absence)"
+                      )
+
+          report.append("")
+          report.append("SOURCE REGISTRATION / DEPENDENCY REFERENCES")
+          report.append("-" * 65)
+
+          source_terms = [
+              "mpeg1", "mpeg2", "mpeg4", "wmv", "vc1",
+              "vp8", "realaudio", "wma", "mp2", "amr",
+              "atrac", "musepack", "ape", "mov", "mxf",
+              "mpegts", "vob", "avi",
+              "h264", "hevc", "h265", "av1", "vp9",
+              "aac", "a52", "eac3", "dts", "truehd",
+              "stream_out"
+          ]
+
+          for term in source_terms:
+              pattern = re.compile(re.escape(term), re.IGNORECASE)
+              hits = []
+
+              for path in source_files:
+                  try:
+                      lines = path.read_text(errors="replace").splitlines()
+                  except OSError:
+                      continue
+
+                  for number, line in enumerate(lines, 1):
+                      if pattern.search(line):
+                          hits.append(
+                              f"{path}:{number}: {line.strip()}"
+                          )
+
+                      if len(hits) >= 8:
+                          break
+
+                  if len(hits) >= 8:
+                      break
+
+              report.append("")
+              report.append(f"{term}:")
+              if hits:
+                  for hit in hits:
+                      report.append(f"  {hit}")
+              else:
+                  report.append(
+                      "  No source reference found in scanned files."
+                  )
+
+          report.append("")
+          report.append("PROTECTED NETWORK SOURCE DIRECTORIES")
+          report.append("-" * 65)
+
+          for folder in (
+              "modules/access",
+              "modules/access_output",
+              "modules/stream_out",
+              "modules/services_discovery"
+          ):
+              path = root / folder
+              report.append(
+                  f"{folder}: "
+                  + ("PRESENT" if path.is_dir() else "NOT FOUND")
+              )
+
+          report.append("")
+          report.append("FINAL SAFETY DECISION")
+          report.append("-" * 65)
+          report.append(
+              "NO AUTOMATIC PRUNING AUTHORIZED."
+          )
+          report.append(
+              "A source reference or missing configuration reference "
+              "alone does not prove safe removal."
+          )
+          report.append(
+              "Keep all uncertain modules and their dependencies."
+          )
+          report.append(
+              "Do not modify Network Modules, stream_out, or SRT defaults."
+          )
+          report.append(
+              "Preserve all previously verified playback formats."
+          )
+          report.append("")
+          report.append(
+              "This audit is read-only. It does not modify VLC source "
+              "or build configuration."
+          )
+
+          Path("audit/SAFE-MODULE-BUILD-INCLUSION-REPORT.txt").write_text(
+              "\n".join(report) + "\n"
+          )
+          PY
+
+          cp previous-build-file-list.txt audit/
+
+          {
+            echo "VLC_COMMIT=$VLC_COMMIT"
+            echo "JNI_COMMIT=$JNI_COMMIT"
+            echo "BUILD_RUN_ID=${{ steps.build.outputs.run_id }}"
+            echo "BUILD_ARTIFACT=$BUILD_ARTIFACT_NAME"
+          } > audit/PINNED-SOURCE-AND-BUILD-INFO.txt
+
+      - name: Verify audit did not modify MY Player source
+        run: |
+          set -euo pipefail
+
+          git -C myplayer-source diff --exit-code
+          git -C myplayer-source diff --cached --exit-code
+
+          echo "MY Player source remains unchanged."
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Safe-Module-Build-Inclusion-Audit
+          path: audit/
+          if-no-files-found: error
+          retention-days: 30
