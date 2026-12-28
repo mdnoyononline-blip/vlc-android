@@ -64,95 +64,26 @@ jobs:
           test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
 
           echo "Official LibVLCJNI source pin: PASS"
-
       
-      - name: Remove optical disc dependencies from build configuration
+      - name: Diagnose exact LibVLCJNI build script
         shell: bash
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          echo "===== CHECKED OUT COMMIT ====="
+          git -C libvlcjni rev-parse HEAD
 
-          p = Path("libvlcjni/buildsystem/compile-libvlc.sh")
-          s = p.read_text()
+          echo "===== SCRIPT PATH ====="
+          ls -l libvlcjni/buildsystem/compile-libvlc.sh
 
-          def edit_block(name, remove_options, add_options):
-              global s
+          echo "===== DISC BLOCKS AND VARIABLES ====="
+          grep -n -i -E \
+            'VLC_BOOTSTRAP_ARGS|VLC_CONFIGURE_ARGS|dvdread|dvdnav|bluray|disable-disc|bootstrap arguments|configure arguments' \
+            libvlcjni/buildsystem/compile-libvlc.sh || true
 
-              start = s.find(name + '="')
-              if start < 0:
-                  raise SystemExit(f"ERROR: {name} block not found")
-
-              end = s.find('\n"', start)
-              if end < 0:
-                  raise SystemExit(f"ERROR: {name} block end not found")
-
-              end += 2
-              block = s[start:end]
-
-              for option in remove_options:
-                  block = re.sub(
-                      r'(?m)^[ \t]*' + re.escape(option) + r'[ \t]*\\?[ \t]*\n',
-                      '',
-                      block
-                  )
-
-              first_line, rest = block.split('\n', 1)
-
-              for option in add_options:
-                  if option not in block:
-                      rest = '    ' + option + ' \\\n' + rest
-
-              s = s[:start] + first_line + '\n' + rest + s[end:]
-
-          edit_block(
-              "VLC_BOOTSTRAP_ARGS",
-              ["--enable-dvdread", "--enable-dvdnav"],
-              ["--disable-disc"]
-          )
-
-          edit_block(
-              "VLC_CONFIGURE_ARGS",
-              [
-                  "--enable-dvdread",
-                  "--enable-dvdnav",
-                  "--enable-bluray"
-              ],
-              [
-                  "--disable-dvdread",
-                  "--disable-dvdnav",
-                  "--disable-bluray",
-                  "--disable-vcd"
-              ]
-          )
-
-          p.write_text(s)
-
-          result = p.read_text()
-
-          for option in [
-              "--disable-disc",
-              "--disable-dvdread",
-              "--disable-dvdnav",
-              "--disable-bluray",
-              "--disable-vcd"
-          ]:
-              if option not in result:
-                  raise SystemExit(f"ERROR: Missing {option}")
-
-          print("Optical disc configuration updated.")
-          PY
-
-          echo "===== BOOTSTRAP OPTIONS ====="
-          sed -n '/VLC_BOOTSTRAP_ARGS="/,/^"/p' \
+          echo "===== SCRIPT SECTION ====="
+          sed -n '180,340p' \
             libvlcjni/buildsystem/compile-libvlc.sh
-
-          echo "===== VLC CONFIGURE OPTIONS ====="
-          sed -n '/VLC_CONFIGURE_ARGS="/,/^"/p' \
-            libvlcjni/buildsystem/compile-libvlc.sh
-
 
       - name: Verify VLC Engine source pin
         shell: bash
