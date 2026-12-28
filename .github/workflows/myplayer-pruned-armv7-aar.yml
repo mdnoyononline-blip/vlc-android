@@ -1,4 +1,4 @@
-name: MY Player - ARMv7 AAR Without Disc Support
+name: MY Player - ARMv7 AAR Without Optical Disc Support
 
 on:
   workflow_dispatch:
@@ -31,61 +31,168 @@ jobs:
           ref: myplayer-source-pruning
           fetch-depth: 0
 
-      - name: Verify build environment
+      - name: Verify Android build environment
         shell: bash
         run: |
           set -euo pipefail
 
-          # Fix Git identity for VideoLAN patch application
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@users.noreply.github.com"
 
-          echo "Git identity configured."
-
-          # Verify Android NDK
           test -f "$ANDROID_NDK/ndk-build"
-
-          # Verify official LibVLCJNI source pin
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
 
-          echo "ARMv7 environment verified."
+          echo "Android NDK: PASS"
           echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
           echo "LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
           echo "VLC Engine: $VLC_TESTED_HASH"
 
-      - name: Prepare Disc-only pruning
+      - name: Checkout exact official LibVLCJNI source
         shell: bash
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
+          git clone \
+            --single-branch \
+            --branch libvlcjni-3.x \
+            https://code.videolan.org/videolan/libvlcjni.git \
+            libvlcjni
+
+          git -C libvlcjni checkout --detach "$LIBVLCJNI_TESTED_HASH"
+
+          test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
+
+          echo "Official LibVLCJNI source pin: PASS"
+
+      - name: Apply optical disc removal to build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY' | tee disc-pruning-patch-report.txt
           from pathlib import Path
 
-          p = Path("buildsystem/compile.sh")
-          s = p.read_text()
+          path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
 
-          old = '${VLC_LIBJNI_PATH}/buildsystem/compile-libvlc.sh -a ${ARCH} ${CONTRIB_FLAGS} ${CONFIG_ARGS} --license $AVLC_CONTRIB_LICENSE'
+          if not path.is_file():
+              raise SystemExit("ERROR: compile-libvlc.sh not found")
 
-          new = '${VLC_LIBJNI_PATH}/buildsystem/compile-libvlc.sh -a ${ARCH} ${CONTRIB_FLAGS} ${CONFIG_ARGS} --disable-dvdread --disable-dvdnav --disable-bluray --disable-vcd --license $AVLC_CONTRIB_LICENSE'
+          lines = path.read_text().splitlines(keepends=True)
 
-          if s.count(old) != 1:
-              raise SystemExit(
-                  "ERROR: Expected build command not found exactly once."
-              )
+          def edit_block(name, remove_options, add_options):
+              starts = [
+                  i for i, line in enumerate(lines)
+                  if line.startswith(name + '="')
+              ]
 
-          p.write_text(s.replace(old, new))
+              if len(starts) != 1:
+                  raise SystemExit(
+                      f"ERROR: Expected exactly one {name} block; "
+                      f"found {len(starts)}"
+                  )
 
-          print("Disc-only configuration added:")
-          print("--disable-dvdread")
-          print("--disable-dvdnav")
-          print("--disable-bluray")
-          print("--disable-vcd")
+              start = starts[0]
+
+              ends = [
+                  i for i in range(start + 1, len(lines))
+                  if lines[i].strip() == '"'
+              ]
+
+              if len(ends) != 1:
+                  raise SystemExit(
+                      f"ERROR: Expected exactly one closing quote "
+                      f"for {name}; found {len(ends)}"
+                  )
+
+              end = ends[0]
+              body = lines[start + 1:end]
+
+              found = set()
+
+              filtered = []
+
+              for line in body:
+                  stripped = line.strip()
+
+                  if stripped in remove_options:
+                      found.add(stripped)
+                      continue
+
+                  filtered.append(line)
+
+              missing = remove_options - found
+
+              if missing:
+                  raise SystemExit(
+                      f"ERROR: Expected original options missing "
+                      f"in {name}: {sorted(missing)}"
+                  )
+
+              additions = [
+                  "    " + option + " \\\n"
+                  for option in add_options
+              ]
+
+              lines[start + 1:end] = filtered + additions
+
+              print(f"PATCHED: {name}")
+              print("Removed:", ", ".join(sorted(found)))
+              print("Added:", ", ".join(add_options))
+
+          edit_block(
+              "VLC_BOOTSTRAP_ARGS",
+              {
+                  "--enable-dvdread",
+                  "--enable-dvdnav",
+              },
+              {
+                  "--disable-disc",
+              }
+          )
+
+          edit_block(
+              "VLC_CONFIGURE_ARGS",
+              {
+                  "--enable-dvdread",
+                  "--enable-dvdnav",
+                  "--enable-bluray",
+              },
+              {
+                  "--disable-dvdread",
+                  "--disable-dvdnav",
+                  "--disable-bluray",
+                  "--disable-vcd",
+              }
+          )
+
+          edit_block(
+              "VLC_MODULE_BLACKLIST",
+              set(),
+              {
+                  ".*(dvdread|dvdnav|bluray|cdda|vcd).*",
+              }
+          )
+
+          path.write_text("".join(lines))
+
+          print("Optical disc configuration patch: PASS")
           PY
 
-          grep -n -- \
-            '--disable-dvdread.*--disable-dvdnav.*--disable-bluray.*--disable-vcd' \
-            buildsystem/compile.sh
+          echo "===== PATCH VERIFICATION ====="
+
+          grep -nE -- \
+            'disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|dvdread\|dvdnav\|bluray' \
+            libvlcjni/buildsystem/compile-libvlc.sh
+
+          if grep -nE -- \
+            'enable-(dvdread|dvdnav|bluray)' \
+            libvlcjni/buildsystem/compile-libvlc.sh; then
+            echo "ERROR: Optical disc enable option remains."
+            exit 1
+          fi
+
+          echo "Disc configuration verification: PASS"
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -94,36 +201,78 @@ jobs:
 
           chmod +x buildsystem/compile.sh
 
-          ./buildsystem/compile.sh -l -a arm \
+          sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-disc-pruned-build.log
 
-      - name: Verify official source versions
+      - name: Verify exact VLC Engine source pin
         shell: bash
         run: |
           set -euo pipefail
 
-          test "$(git -C libvlcjni rev-parse HEAD)" = \
-            "$LIBVLCJNI_TESTED_HASH"
+          ACTUAL="$(git -C libvlcjni/vlc rev-parse HEAD)"
 
-          git -C libvlcjni/vlc cat-file -e \
-            "$VLC_TESTED_HASH^{commit}"
+          echo "Expected VLC Engine: $VLC_TESTED_HASH"
+          echo "Actual VLC Engine:   $ACTUAL"
 
-          git -C libvlcjni/vlc merge-base --is-ancestor \
-            "$VLC_TESTED_HASH" HEAD
+          test "$ACTUAL" = "$VLC_TESTED_HASH"
 
-          echo "LibVLCJNI source pin: PASS"
-          echo "VLC Engine source ancestry: PASS"
+          echo "VLC Engine source pin: PASS"
 
-      - name: Verify ARMv7 AAR
+      - name: Verify Contrib package selection
         shell: bash
         run: |
           set -euo pipefail
+
+          CONTRIB_DIR="libvlcjni/vlc/contrib/contrib-android-arm-linux-androideabi"
+
+          test -f "$CONTRIB_DIR/Makefile"
+
+          SELECTED="$(
+            make -s -C "$CONTRIB_DIR" \
+              --eval='print-selected:;@echo $(PKGS)' \
+              print-selected
+          )"
+
+          echo "Selected Contrib packages:"
+          echo "$SELECTED"
+
+          for pkg in dvdread dvdnav bluray cddb; do
+            if printf '%s\n' "$SELECTED" |
+              tr ' ' '\n' | grep -Fxq "$pkg"; then
+              echo "ERROR: Optical disc package selected: $pkg"
+              exit 1
+            fi
+          done
+
+          echo "DVD/Blu-ray Contrib selection: PASS"
+
+      - name: Verify generated modules and AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC_BUILD="libvlcjni/vlc/build-android-arm-linux-androideabi"
+          MODULES_C="$VLC_BUILD/ndk/libvlcjni-modules.c"
+
+          test -s "$MODULES_C"
+
+          if grep -Eiq \
+            'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
+            "$MODULES_C"; then
+            echo "ERROR: Optical disc module registered."
+
+            grep -Ein \
+              'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
+              "$MODULES_C"
+
+            exit 1
+          fi
 
           AAR="$(find libvlcjni/libvlc/build/outputs/aar \
             -type f -name '*.aar' -size +0c -print -quit)"
 
           if [ -z "$AAR" ]; then
-            echo "ERROR: ARMv7 AAR was not generated."
+            echo "ERROR: AAR not generated."
             exit 1
           fi
 
@@ -134,24 +283,28 @@ jobs:
           test -s aar-check/jni/armeabi-v7a/libvlcjni.so
           test -s aar-check/jni/armeabi-v7a/libc++_shared.so
 
-          echo "AAR integrity:"
           unzip -t "$AAR"
 
-          echo "Native architecture:"
-          file aar-check/jni/armeabi-v7a/*.so
-
-          echo "AAR file:"
+          echo "ARMv7 AAR verification: PASS"
           ls -lh "$AAR"
 
-          echo "ARMv7 AAR verification: PASS"
-
-      - name: Upload ARMv7 AAR and Build Log
-        if: always()
+      - name: Upload verified ARMv7 AAR
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MY-Player-ARMv7-Disc-Pruned-AAR
+          path: libvlcjni/libvlc/build/outputs/aar/*.aar
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-ARMv7-Disc-Pruning-Logs
           path: |
-            libvlcjni/libvlc/build/outputs/aar/*.aar
             armv7-disc-pruned-build.log
+            disc-pruning-patch-report.txt
           if-no-files-found: warn
           retention-days: 14
+          
