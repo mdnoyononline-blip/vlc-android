@@ -1,0 +1,141 @@
+name: MY Player - ARMv7 AAR Without Disc Support
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  armv7-build:
+    name: Build LibVLC 3.7.8 / VLC 3.0.25 ARMv7
+    runs-on: ubuntu-latest
+
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+      options: --user 0
+
+    env:
+      ANDROID_SDK: /sdk/android-sdk-linux
+      ANDROID_HOME: /sdk/android-sdk-linux
+      ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
+
+      LIBVLC_ANDROID_VERSION: 3.7.8
+      LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+    steps:
+      - name: Checkout MY Player source
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 0
+
+      - name: Verify build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          test -f "$ANDROID_NDK/ndk-build"
+
+          grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
+
+          echo "ARMv7 environment verified."
+          echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
+
+      - name: Prepare Disc-only pruning
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("buildsystem/compile.sh")
+          s = p.read_text()
+
+          old = '${VLC_LIBJNI_PATH}/buildsystem/compile-libvlc.sh -a ${ARCH} ${CONTRIB_FLAGS} ${CONFIG_ARGS} --license $AVLC_CONTRIB_LICENSE'
+
+          new = '${VLC_LIBJNI_PATH}/buildsystem/compile-libvlc.sh -a ${ARCH} ${CONTRIB_FLAGS} ${CONFIG_ARGS} --disable-dvdread --disable-dvdnav --disable-bluray --disable-vcd --license $AVLC_CONTRIB_LICENSE'
+
+          if s.count(old) != 1:
+              raise SystemExit("ERROR: Expected build command not found exactly once.")
+
+          p.write_text(s.replace(old, new))
+
+          print("Disc-only configuration added:")
+          print("--disable-dvdread")
+          print("--disable-dvdnav")
+          print("--disable-bluray")
+          print("--disable-vcd")
+          PY
+
+          grep -n -- \
+            '--disable-dvdread.*--disable-dvdnav.*--disable-bluray.*--disable-vcd' \
+            buildsystem/compile.sh
+
+      - name: Build ARMv7 LibVLC and AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x buildsystem/compile.sh
+
+          ./buildsystem/compile.sh -l -a arm \
+            2>&1 | tee armv7-disc-pruned-build.log
+
+      - name: Verify official source versions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test "$(git -C libvlcjni rev-parse HEAD)" = \
+            "$LIBVLCJNI_TESTED_HASH"
+
+          git -C libvlcjni/vlc cat-file -e \
+            "$VLC_TESTED_HASH^{commit}"
+
+          git -C libvlcjni/vlc merge-base --is-ancestor \
+            "$VLC_TESTED_HASH" HEAD
+
+          echo "LibVLCJNI source pin: PASS"
+          echo "VLC Engine source ancestry: PASS"
+
+      - name: Verify ARMv7 AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          AAR="$(find libvlcjni/libvlc/build/outputs/aar \
+            -type f -name '*.aar' -size +0c -print -quit)"
+
+          test -n "$AAR"
+
+          mkdir -p aar-check
+          unzip -q "$AAR" -d aar-check
+
+          test -s aar-check/jni/armeabi-v7a/libvlc.so
+          test -s aar-check/jni/armeabi-v7a/libvlcjni.so
+          test -s aar-check/jni/armeabi-v7a/libc++_shared.so
+
+          echo "AAR integrity:"
+          unzip -t "$AAR"
+
+          echo "Native architecture:"
+          file aar-check/jni/armeabi-v7a/*.so
+
+          echo "AAR:"
+          ls -lh "$AAR"
+
+      - name: Upload ARMv7 AAR
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-ARMv7-Disc-Pruned-AAR
+          path: |
+            libvlcjni/libvlc/build/outputs/aar/*.aar
+            armv7-disc-pruned-build.log
+          if-no-files-found: warn
+          retention-days: 14
