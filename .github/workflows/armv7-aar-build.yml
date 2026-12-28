@@ -21,6 +21,8 @@ jobs:
       ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
       NDK_VERSION: 21.4.7075529
 
+      LIBVLC_ANDROID_VERSION: 3.7.8
+
       LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
       LIBVLCJNI_BRANCH: libvlcjni-3.x
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
@@ -48,23 +50,87 @@ jobs:
           {
             echo "Branch: $(git branch --show-current)"
             echo "Commit: $(git rev-parse HEAD)"
+            echo "Expected LibVLC Android version: $LIBVLC_ANDROID_VERSION"
             echo "Expected LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
             echo "Expected LibVLCJNI branch: $LIBVLCJNI_BRANCH"
-            echo "Expected VLC Engine: $VLC_TESTED_HASH"
+            echo "Expected VLC Engine base: $VLC_TESTED_HASH"
             echo "Expected VLC branch: $VLC_BRANCH"
           } | tee build-report/preflight.txt
 
           test -f "$ANDROID_NDK/ndk-build"
+
           "$ANDROID_NDK/ndk-build" --version \
             | tee -a build-report/preflight.txt
 
           echo ""
-          echo "Checking official LibVLCJNI pin in compile.sh..."
+          echo "Checking official LibVLCJNI pin..."
 
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
           grep -Fq "$LIBVLCJNI_BRANCH" buildsystem/compile.sh
 
           echo "PASS: Official LibVLCJNI pin found."
+
+      - name: Verify requested LibVLC Android version configuration
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPORT="build-report/libvlc-android-version.txt"
+          mkdir -p build-report
+
+          STATUS="FAIL"
+
+          {
+            echo "MY Player - LibVLC Android Version Verification"
+            echo "Expected Android LibVLC version: $LIBVLC_ANDROID_VERSION"
+            echo ""
+
+            echo "=== Root Gradle version configuration ==="
+
+            grep -nE \
+              'vlcMajorVersionVal|libvlcVersion|forceVlc4|versionCodeVal|versionName' \
+              build.gradle.kts || true
+
+            echo ""
+            echo "=== Version checks ==="
+
+            if grep -Fq \
+              'extra["libvlcVersion"] = if (vlcMajorVersionVal == 3) "3.7.8" else "4.0.0-eap29"' \
+              build.gradle.kts; then
+              echo "PASS: Android LibVLC 3.7.8 is configured."
+            else
+              echo "FAIL: Android LibVLC 3.7.8 declaration not found."
+              exit 1
+            fi
+
+            if grep -Fq \
+              'val vlcMajorVersionVal = if (providers.gradleProperty("forceVlc4").orNull?.toBoolean() == true) 4 else 3' \
+              build.gradle.kts; then
+              echo "PASS: VLC 3 is the default major version."
+            else
+              echo "FAIL: Expected VLC 3 default configuration not found."
+              exit 1
+            fi
+
+            if grep -Fq \
+              'extra["libvlcVersion"] = if (vlcMajorVersionVal == 3) "3.7.8"' \
+              build.gradle.kts; then
+              echo "PASS: Requested LibVLC version declaration confirmed."
+            else
+              echo "FAIL: LibVLC version declaration mismatch."
+              exit 1
+            fi
+
+            echo ""
+            echo "Android LibVLC configured version: 3.7.8"
+            echo "VLC Engine version is tracked separately."
+          } | tee "$REPORT"
+
+          STATUS="PASS"
+
+          echo "version_status=$STATUS" >> "$GITHUB_OUTPUT"
+          echo "version_value=3.7.8" >> "$GITHUB_OUTPUT"
 
       - name: Clean previous build
         shell: bash
@@ -95,6 +161,57 @@ jobs:
 
           exit 0
 
+      - name: Inspect generated LibVLC Gradle files and version metadata
+        id: gradleinspect
+        if: always()
+        shell: bash
+        run: |
+          set +e
+
+          mkdir -p build-report
+
+          REPORT="build-report/generated-gradle-version-inspection.txt"
+
+          {
+            echo "MY Player - Generated LibVLC Gradle Inspection"
+            echo "Expected Android LibVLC version: $LIBVLC_ANDROID_VERSION"
+            echo ""
+
+            echo "=== Generated Gradle files ==="
+
+            find libvlcjni -type f \
+              \( -name "build.gradle" -o -name "build.gradle.kts" \
+              -o -name "gradle.properties" \) \
+              -print 2>/dev/null || true
+
+            echo ""
+            echo "=== LibVLC version declarations ==="
+
+            grep -RniE \
+              'libvlcVersion|versionName|version =|version:' \
+              libvlcjni \
+              --include="build.gradle" \
+              --include="build.gradle.kts" \
+              --include="gradle.properties" \
+              2>/dev/null || true
+
+            echo ""
+            echo "=== Generated AAR files ==="
+
+            find libvlcjni -type f -name "*.aar" -print 2>/dev/null || true
+
+            echo ""
+            echo "=== Maven metadata files ==="
+
+            find libvlcjni -type f \
+              \( -name "pom.properties" -o -name "*.pom" \
+              -o -name "*.module" \) \
+              -print 2>/dev/null || true
+
+          } | tee "$REPORT"
+
+          echo "Gradle inspection completed."
+
       - name: Verify actual official source commits
         id: source
         if: always()
@@ -112,7 +229,6 @@ jobs:
 
           if [ -d libvlcjni/.git ]; then
             JNI_ACTUAL="$(git -C libvlcjni rev-parse HEAD 2>/dev/null)"
-            echo "Actual LibVLCJNI commit: $JNI_ACTUAL"
 
             if [ "$JNI_ACTUAL" = "$LIBVLCJNI_TESTED_HASH" ]; then
               JNI_STATUS="PASS"
@@ -123,7 +239,6 @@ jobs:
 
           if [ -d libvlcjni/vlc/.git ]; then
             VLC_ACTUAL="$(git -C libvlcjni/vlc rev-parse HEAD 2>/dev/null)"
-            echo "Actual VLC Engine HEAD: $VLC_ACTUAL"
 
             if git -C libvlcjni/vlc cat-file -e \
               "$VLC_TESTED_HASH^{commit}" 2>/dev/null; then
@@ -166,29 +281,22 @@ jobs:
 
           MANIFEST="$DEST/ffmpeg-config-manifest.txt"
 
-          echo "MY Player - FFmpeg Build Configuration" \
-            > "$MANIFEST"
+          echo "MY Player - FFmpeg Build Configuration" > "$MANIFEST"
 
-          echo "Branch: $(git branch --show-current)" \
-            >> "$MANIFEST"
-
-          echo "Commit: $(git rev-parse HEAD)" \
-            >> "$MANIFEST"
+          echo "Branch: $(git branch --show-current)" >> "$MANIFEST"
+          echo "Commit: $(git rev-parse HEAD)" >> "$MANIFEST"
 
           echo "" >> "$MANIFEST"
-          echo "Searching for FFmpeg configuration files..." \
-            >> "$MANIFEST"
+          echo "Searching for FFmpeg configuration files..." >> "$MANIFEST"
 
           FOUND=0
 
           while IFS= read -r -d '' FILE; do
             RELATIVE="${FILE#./}"
 
-            echo "FOUND: $RELATIVE" \
-              | tee -a "$MANIFEST"
+            echo "FOUND: $RELATIVE" | tee -a "$MANIFEST"
 
             mkdir -p "$DEST/$(dirname "$RELATIVE")"
-
             cp -f "$FILE" "$DEST/$RELATIVE"
 
             FOUND=$((FOUND + 1))
@@ -212,13 +320,12 @@ jobs:
             | tee -a "$MANIFEST"
 
           if [ "$FOUND" -eq 0 ]; then
-            echo "WARNING: No FFmpeg configuration files found in the workspace." \
+            echo "WARNING: No FFmpeg configuration files found." \
               | tee -a "$MANIFEST"
           fi
 
           echo "" >> "$MANIFEST"
-          echo "FFmpeg-related build log references:" \
-            >> "$MANIFEST"
+          echo "FFmpeg-related build log references:" >> "$MANIFEST"
 
           if [ -f build-report/armv7-native-build.log ]; then
             grep -Ein \
@@ -320,6 +427,8 @@ jobs:
 
           {
             echo "Native exit code: ${{ steps.native.outputs.exit_code }}"
+            echo "Android LibVLC configured version: ${{ steps.version.outputs.version_value }}"
+            echo "Android LibVLC version configuration: ${{ steps.version.outputs.version_status }}"
             echo "Native libraries found: ${{ steps.verify.outputs.found_count }}"
             echo "LibVLCJNI source verification: ${{ steps.source.outputs.jni_status }}"
             echo "VLC Engine source verification: ${{ steps.source.outputs.vlc_status }}"
@@ -348,6 +457,7 @@ jobs:
         shell: bash
         run: |
           NATIVE="${{ steps.native.outputs.exit_code }}"
+          VERSION_STATUS="${{ steps.version.outputs.version_status }}"
           FOUND="${{ steps.verify.outputs.found_count }}"
           JNI_STATUS="${{ steps.source.outputs.jni_status }}"
           VLC_STATUS="${{ steps.source.outputs.vlc_status }}"
@@ -360,6 +470,11 @@ jobs:
 
           if [ "$NATIVE" != "0" ]; then
             echo "FAIL: Native build failed."
+            FAILED=1
+          fi
+
+          if [ "$VERSION_STATUS" != "PASS" ]; then
+            echo "FAIL: LibVLC Android 3.7.8 configuration verification failed."
             FAILED=1
           fi
 
@@ -403,4 +518,4 @@ jobs:
             exit 1
           fi
 
-          echo "SUCCESS: Official LibVLCJNI and VLC Engine base commit, ARMv7 native build and AAR verified."
+          echo "SUCCESS: LibVLC Android 3.7.8 configuration, official source pins, ARMv7 native libraries and AAR verified."
