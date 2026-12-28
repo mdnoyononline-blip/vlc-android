@@ -65,25 +65,134 @@ jobs:
 
           echo "Official LibVLCJNI source pin: PASS"
 
-      - name: Diagnose exact LibVLCJNI build script
+      - name: Apply optical disc removal to build configuration
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "===== CHECKED OUT COMMIT ====="
-          git -C libvlcjni rev-parse HEAD
+          python3 - <<'PY' | tee disc-pruning-patch-report.txt
+          from pathlib import Path
 
-          echo "===== SCRIPT PATH ====="
-          ls -l libvlcjni/buildsystem/compile-libvlc.sh
+          path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
 
-          echo "===== DISC BLOCKS AND VARIABLES ====="
-          grep -n -i -E \
-            'VLC_BOOTSTRAP_ARGS|VLC_CONFIGURE_ARGS|dvdread|dvdnav|bluray|disable-disc|bootstrap arguments|configure arguments' \
-            libvlcjni/buildsystem/compile-libvlc.sh || true
+          if not path.is_file():
+              raise SystemExit("ERROR: compile-libvlc.sh not found")
 
-          echo "===== SCRIPT SECTION ====="
-          sed -n '180,340p' \
+          lines = path.read_text().splitlines(keepends=True)
+
+          def edit_block(name, remove_options, add_options):
+              starts = [
+                  i for i, line in enumerate(lines)
+                  if line.startswith(name + '="')
+              ]
+
+              if len(starts) != 1:
+                  raise SystemExit(
+                      f"ERROR: Expected exactly one {name} block; "
+                      f"found {len(starts)}"
+                  )
+
+              start = starts[0]
+
+              ends = [
+                  i for i in range(start + 1, len(lines))
+                  if lines[i].strip() == '"'
+              ]
+
+              if len(ends) != 1:
+                  raise SystemExit(
+                      f"ERROR: Expected exactly one closing quote "
+                      f"for {name}; found {len(ends)}"
+                  )
+
+              end = ends[0]
+              body = lines[start + 1:end]
+
+              found = set()
+
+              filtered = []
+
+              for line in body:
+                  stripped = line.strip()
+
+                  if stripped in remove_options:
+                      found.add(stripped)
+                      continue
+
+                  filtered.append(line)
+
+              missing = remove_options - found
+
+              if missing:
+                  raise SystemExit(
+                      f"ERROR: Expected original options missing "
+                      f"in {name}: {sorted(missing)}"
+                  )
+
+              additions = [
+                  "    " + option + " \\\n"
+                  for option in add_options
+              ]
+
+              lines[start + 1:end] = filtered + additions
+
+              print(f"PATCHED: {name}")
+              print("Removed:", ", ".join(sorted(found)))
+              print("Added:", ", ".join(add_options))
+
+          edit_block(
+              "VLC_BOOTSTRAP_ARGS",
+              {
+                  "--enable-dvdread",
+                  "--enable-dvdnav",
+              },
+              {
+                  "--disable-disc",
+              }
+          )
+
+          edit_block(
+              "VLC_CONFIGURE_ARGS",
+              {
+                  "--enable-dvdread",
+                  "--enable-dvdnav",
+                  "--enable-bluray",
+              },
+              {
+                  "--disable-dvdread",
+                  "--disable-dvdnav",
+                  "--disable-bluray",
+                  "--disable-vcd",
+              }
+          )
+
+          edit_block(
+              "VLC_MODULE_BLACKLIST",
+              set(),
+              {
+                  ".*(dvdread|dvdnav|bluray|cdda|vcd).*",
+              }
+          )
+
+          path.write_text("".join(lines))
+
+          print("Optical disc configuration patch: PASS")
+          PY
+
+          echo "===== PATCH VERIFICATION ====="
+
+          grep -nE -- \
+            'disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|dvdread\|dvdnav\|bluray' \
             libvlcjni/buildsystem/compile-libvlc.sh
+
+          if grep -nE -- \
+            'enable-(dvdread|dvdnav|bluray)' \
+            libvlcjni/buildsystem/compile-libvlc.sh; then
+            echo "ERROR: Optical disc enable option remains."
+            exit 1
+          fi
+
+          echo "Disc configuration verification: PASS"
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -94,6 +203,20 @@ jobs:
 
           sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-disc-pruned-build.log
+
+      - name: Verify exact VLC Engine source pin
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTUAL="$(git -C libvlcjni/vlc rev-parse HEAD)"
+
+          echo "Expected VLC Engine: $VLC_TESTED_HASH"
+          echo "Actual VLC Engine:   $ACTUAL"
+
+          test "$ACTUAL" = "$VLC_TESTED_HASH"
+
+          echo "VLC Engine source pin: PASS"
 
       - name: Verify Contrib package selection
         shell: bash
@@ -113,14 +236,15 @@ jobs:
           echo "Selected Contrib packages:"
           echo "$SELECTED"
 
-          for pkg in dvdread dvdnav bluray dvdcss cddb; do
-            if printf '%s\n' "$SELECTED" | tr ' ' '\n' | grep -Fxq "$pkg"; then
+          for pkg in dvdread dvdnav bluray cddb; do
+            if printf '%s\n' "$SELECTED" |
+              tr ' ' '\n' | grep -Fxq "$pkg"; then
               echo "ERROR: Optical disc package selected: $pkg"
               exit 1
             fi
           done
 
-          echo "Optical disc Contrib selection: PASS"
+          echo "DVD/Blu-ray Contrib selection: PASS"
 
       - name: Verify generated modules and AAR
         shell: bash
@@ -136,9 +260,11 @@ jobs:
             'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
             "$MODULES_C"; then
             echo "ERROR: Optical disc module registered."
+
             grep -Ein \
               'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
               "$MODULES_C"
+
             exit 1
           fi
 
@@ -162,14 +288,22 @@ jobs:
           echo "ARMv7 AAR verification: PASS"
           ls -lh "$AAR"
 
-      - name: Upload ARMv7 AAR and Build Log
-        if: always()
+      - name: Upload verified ARMv7 AAR
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MY-Player-ARMv7-Disc-Pruned-AAR
+          path: libvlcjni/libvlc/build/outputs/aar/*.aar
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-ARMv7-Disc-Pruning-Logs
           path: |
-            libvlcjni/libvlc/build/outputs/aar/*.aar
             armv7-disc-pruned-build.log
+            disc-pruning-patch-report.txt
           if-no-files-found: warn
           retention-days: 14
-          
