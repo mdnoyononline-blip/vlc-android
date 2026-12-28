@@ -36,25 +36,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Fix Git identity for VideoLAN patch application
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@users.noreply.github.com"
 
-          echo "Git identity configured."
-
-          # Verify Android NDK
           test -f "$ANDROID_NDK/ndk-build"
-
-          # Verify official LibVLCJNI source pin
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
 
-          echo "ARMv7 environment verified."
+          echo "Android NDK: PASS"
           echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
           echo "LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
           echo "VLC Engine: $VLC_TESTED_HASH"
 
-      - name: Prepare Disc-only pruning
+      - name: Add disc-disable configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -70,22 +64,25 @@ jobs:
           new = '${VLC_LIBJNI_PATH}/buildsystem/compile-libvlc.sh -a ${ARCH} ${CONTRIB_FLAGS} ${CONFIG_ARGS} --disable-dvdread --disable-dvdnav --disable-bluray --disable-vcd --license $AVLC_CONTRIB_LICENSE'
 
           if s.count(old) != 1:
-              raise SystemExit(
-                  "ERROR: Expected build command not found exactly once."
-              )
+              raise SystemExit("ERROR: Expected build command not found exactly once.")
 
           p.write_text(s.replace(old, new))
 
-          print("Disc-only configuration added:")
-          print("--disable-dvdread")
-          print("--disable-dvdnav")
-          print("--disable-bluray")
-          print("--disable-vcd")
+          updated = p.read_text()
+
+          for flag in (
+              "--disable-dvdread",
+              "--disable-dvdnav",
+              "--disable-bluray",
+              "--disable-vcd",
+          ):
+              if updated.count(flag) != 1:
+                  raise SystemExit(f"ERROR: {flag} missing or duplicated")
+
+          print("Disc-disable configuration inserted successfully.")
           PY
 
-          grep -n -- \
-            '--disable-dvdread.*--disable-dvdnav.*--disable-bluray.*--disable-vcd' \
-            buildsystem/compile.sh
+          grep -n -- 'compile-libvlc.sh.*--disable-dvdread.*--disable-dvdnav.*--disable-bluray.*--disable-vcd' buildsystem/compile.sh
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -94,19 +91,31 @@ jobs:
 
           chmod +x buildsystem/compile.sh
 
-          ./buildsystem/compile.sh -l -a arm \
+          sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-disc-pruned-build.log
+
+          for flag in \
+            --disable-dvdread \
+            --disable-dvdnav \
+            --disable-bluray \
+            --disable-vcd
+          do
+            grep -Fq -- "$flag" armv7-disc-pruned-build.log || {
+              echo "ERROR: $flag did not reach build command."
+              exit 1
+            }
+          done
+
+          echo "Disc-disable flags reached build command."
 
       - name: Verify official source versions
         shell: bash
         run: |
           set -euo pipefail
 
-          test "$(git -C libvlcjni rev-parse HEAD)" = \
-            "$LIBVLCJNI_TESTED_HASH"
+          test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
 
-          git -C libvlcjni/vlc cat-file -e \
-            "$VLC_TESTED_HASH^{commit}"
+          git -C libvlcjni/vlc cat-file -e "$VLC_TESTED_HASH^{commit}"
 
           git -C libvlcjni/vlc merge-base --is-ancestor \
             "$VLC_TESTED_HASH" HEAD
@@ -114,7 +123,7 @@ jobs:
           echo "LibVLCJNI source pin: PASS"
           echo "VLC Engine source ancestry: PASS"
 
-      - name: Verify ARMv7 AAR
+      - name: Verify AAR and reject disc plugins
         shell: bash
         run: |
           set -euo pipefail
@@ -123,27 +132,42 @@ jobs:
             -type f -name '*.aar' -size +0c -print -quit)"
 
           if [ -z "$AAR" ]; then
-            echo "ERROR: ARMv7 AAR was not generated."
+            echo "ERROR: AAR not generated."
             exit 1
           fi
 
           mkdir -p aar-check
           unzip -q "$AAR" -d aar-check
 
-          test -s aar-check/jni/armeabi-v7a/libvlc.so
+          LIBVLC_SO="aar-check/jni/armeabi-v7a/libvlc.so"
+
+          test -s "$LIBVLC_SO"
           test -s aar-check/jni/armeabi-v7a/libvlcjni.so
           test -s aar-check/jni/armeabi-v7a/libc++_shared.so
 
-          echo "AAR integrity:"
+          echo "Checking disc support..."
+
+          if strings "$LIBVLC_SO" | grep -Eiq 'dvdread|dvdnav|libbluray|access_dvd|bluray'; then
+            echo "ERROR: Disc-support identifiers found."
+            strings "$LIBVLC_SO" | grep -Ei 'dvdread|dvdnav|libbluray|access_dvd|bluray' | head -50
+            exit 1
+          fi
+
+          if grep -Eiq 'libdvdread_plugin|libdvdnav_plugin|liblibbluray_plugin|dvdcss' armv7-disc-pruned-build.log; then
+            echo "ERROR: Disc-related plugins or dependencies were built."
+            grep -Ein 'libdvdread_plugin|libdvdnav_plugin|liblibbluray_plugin|dvdcss' armv7-disc-pruned-build.log | head -50
+            exit 1
+          fi
+
+          echo "Disc plugin checks: PASS"
+
           unzip -t "$AAR"
 
-          echo "Native architecture:"
+          echo "ARMv7 native libraries:"
           file aar-check/jni/armeabi-v7a/*.so
 
-          echo "AAR file:"
+          echo "AAR size:"
           ls -lh "$AAR"
-
-          echo "ARMv7 AAR verification: PASS"
 
       - name: Upload ARMv7 AAR and Build Log
         if: always()
@@ -155,3 +179,4 @@ jobs:
             armv7-disc-pruned-build.log
           if-no-files-found: warn
           retention-days: 14
+          
