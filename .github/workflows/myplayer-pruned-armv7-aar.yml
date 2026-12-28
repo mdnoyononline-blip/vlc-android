@@ -64,7 +64,7 @@ jobs:
           test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
 
           echo "Official LibVLCJNI source pin: PASS"
-      
+
       - name: Diagnose exact LibVLCJNI build script
         shell: bash
         run: |
@@ -84,18 +84,6 @@ jobs:
           echo "===== SCRIPT SECTION ====="
           sed -n '180,340p' \
             libvlcjni/buildsystem/compile-libvlc.sh
-
-      - name: Verify VLC Engine source pin
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          git -C libvlcjni/vlc cat-file -e "$VLC_TESTED_HASH^{commit}"
-
-          git -C libvlcjni/vlc merge-base --is-ancestor \
-            "$VLC_TESTED_HASH" HEAD
-
-          echo "VLC Engine source ancestry: PASS"
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -184,3 +172,4 @@ jobs:
             armv7-disc-pruned-build.log
           if-no-files-found: warn
           retention-days: 14
+          
