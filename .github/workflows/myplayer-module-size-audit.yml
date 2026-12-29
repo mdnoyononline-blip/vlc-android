@@ -278,7 +278,84 @@ jobs:
           echo "Optical disc configuration verification: PASS"
 
       # --------------------------------------------------
-      # 5. BUILD ARMV7 LIBVLC AND AAR
+      # 5. ADD GRADLE HTTP 429 RETRY
+      # --------------------------------------------------
+
+      - name: Add Gradle Maven Central rate-limit retry
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="buildsystem/compile.sh"
+          test -f "$FILE"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("buildsystem/compile.sh")
+          source = path.read_text()
+
+          old = '    gradle wrapper ${gradle_prop} || fail "gradle: wrapper failed"'
+
+          new = r'''    GRADLE_WRAPPER_ATTEMPT=1
+          GRADLE_WRAPPER_MAX_ATTEMPTS=5
+
+          while :; do
+              GRADLE_WRAPPER_LOG="$(mktemp)"
+
+              if gradle wrapper ${gradle_prop} > "$GRADLE_WRAPPER_LOG" 2>&1; then
+                  cat "$GRADLE_WRAPPER_LOG"
+                  rm -f "$GRADLE_WRAPPER_LOG"
+                  break
+              else
+                  GRADLE_WRAPPER_STATUS=$?
+                  cat "$GRADLE_WRAPPER_LOG"
+
+                  if grep -Eqi \
+                      'status code 429|HTTP[ /]429|Too Many Requests' \
+                      "$GRADLE_WRAPPER_LOG"; then
+
+                      if [ "$GRADLE_WRAPPER_ATTEMPT" -ge "$GRADLE_WRAPPER_MAX_ATTEMPTS" ]; then
+                          rm -f "$GRADLE_WRAPPER_LOG"
+                          fail "Gradle wrapper failed after 5 Maven HTTP 429 retries"
+                      fi
+
+                      WAIT_SECONDS=$((GRADLE_WRAPPER_ATTEMPT * 20))
+
+                      diagnostic "Maven Central HTTP 429."
+                      diagnostic "Retry $GRADLE_WRAPPER_ATTEMPT/$GRADLE_WRAPPER_MAX_ATTEMPTS"
+                      diagnostic "Waiting ${WAIT_SECONDS} seconds..."
+
+                      rm -f "$GRADLE_WRAPPER_LOG"
+                      sleep "$WAIT_SECONDS"
+
+                      GRADLE_WRAPPER_ATTEMPT=$((GRADLE_WRAPPER_ATTEMPT + 1))
+                  else
+                      rm -f "$GRADLE_WRAPPER_LOG"
+                      fail "gradle: wrapper failed (exit $GRADLE_WRAPPER_STATUS)"
+                  fi
+              fi
+          done'''
+
+          count = source.count(old)
+
+          if count != 1:
+              raise SystemExit(
+                  f"ERROR: Expected exactly one Gradle wrapper command; found {count}"
+              )
+
+          path.write_text(source.replace(old, new, 1))
+
+          print("Gradle HTTP 429 retry patch: PASS")
+          print("Maximum attempts: 5")
+          PY
+
+          grep -Fq 'GRADLE_WRAPPER_MAX_ATTEMPTS=5' "$FILE"
+
+          echo "Gradle retry configuration verified."
+
+      # --------------------------------------------------
+      # 6. BUILD ARMV7 LIBVLC AND AAR
       # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC
@@ -292,7 +369,7 @@ jobs:
             2>&1 | tee armv7-module-audit-build.log
 
       # --------------------------------------------------
-      # 6. INSPECT GENERATED VLC LINKER RULES
+      # 7. INSPECT GENERATED VLC LINKER RULES
       # --------------------------------------------------
 
       - name: Inspect generated LibVLC linker configuration
@@ -387,7 +464,7 @@ jobs:
           echo "No linker map has been injected at this stage."
 
       # --------------------------------------------------
-      # 7. VERIFY VLC ENGINE BASE COMMIT
+      # 8. VERIFY VLC ENGINE BASE COMMIT
       # --------------------------------------------------
 
       - name: Verify VLC Engine source ancestry
@@ -411,7 +488,7 @@ jobs:
           git -C "$VLC_REPO" log -1 --format='%H %s'
 
       # --------------------------------------------------
-      # 8. GENERATE MODULE SIZE REPORTS
+      # 9. GENERATE MODULE SIZE REPORTS
       # --------------------------------------------------
 
       - name: Generate module and binary size reports
@@ -629,7 +706,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 9. INSPECT ELF SECTIONS
+      # 10. INSPECT ELF SECTIONS
       # --------------------------------------------------
 
       - name: Inspect ELF sections
@@ -653,7 +730,7 @@ jobs:
           fi
 
       # --------------------------------------------------
-      # 10. UPLOAD AUDIT REPORTS
+      # 11. UPLOAD AUDIT REPORTS
       # --------------------------------------------------
 
       - name: Upload module size audit reports
@@ -668,7 +745,7 @@ jobs:
           retention-days: 30
 
       # --------------------------------------------------
-      # 11. UPLOAD GENERATED AAR
+      # 12. UPLOAD GENERATED AAR
       # --------------------------------------------------
 
       - name: Upload generated ARMv7 AAR
