@@ -278,43 +278,7 @@ jobs:
           echo "Optical disc configuration verification: PASS"
 
       # --------------------------------------------------
-      # 5. INSPECT VLC LINKER CONFIGURATION
-      # --------------------------------------------------
-
-      - name: Inspect actual VLC linker build configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "ANDROID.MK FILES"
-          echo "======================================"
-
-          find libvlcjni -name 'Android.mk' -type f -print
-
-          echo "======================================"
-          echo "VLC MODULE DECLARATIONS"
-          echo "======================================"
-
-          grep -RniE \
-            'LOCAL_MODULE|libvlc\.so|libvlc_la_LDFLAGS|libvlc.*LDFLAGS' \
-            libvlcjni/buildsystem \
-            libvlcjni/libvlc \
-            2>/dev/null | head -250 || true
-
-          echo "======================================"
-          echo "VLC LINKER CONFIGURATION"
-          echo "======================================"
-
-          find libvlcjni -type f \
-            \( -name 'Makefile.am' -o -name 'Makefile.in' \
-               -o -name 'Makefile' -o -name '*.mk' \) \
-            -print | head -150
-
-          echo "Source inspection completed."
-
-      # --------------------------------------------------
-      # 6. BUILD ARMV7 LIBVLC AND AAR
+      # 5. BUILD ARMV7 LIBVLC AND AAR
       # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC
@@ -328,6 +292,101 @@ jobs:
             2>&1 | tee armv7-module-audit-build.log
 
       # --------------------------------------------------
+      # 6. INSPECT GENERATED VLC LINKER RULES
+      # --------------------------------------------------
+
+      - name: Inspect generated LibVLC linker configuration
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC_DIR="$PWD/libvlcjni/vlc"
+          OUT="$PWD/module-size-audit/linker-diagnostics"
+
+          mkdir -p "$OUT"
+
+          {
+            echo "MY PLAYER - VLC LINKER DIAGNOSTICS"
+            echo "=================================="
+            echo ""
+            echo "VLC source directory:"
+            echo "$VLC_DIR"
+            echo ""
+            echo "Build directories:"
+            find "$VLC_DIR" -maxdepth 2 -type d \
+              \( -name '*android*' -o -name '*arm*' \) \
+              -print 2>/dev/null || true
+          } | tee "$OUT/linker-inspection.txt"
+
+          # Collect generated Makefiles and Libtool files.
+          find "$VLC_DIR" -type f \
+            \( -name Makefile \
+               -o -name libtool \
+               -o -name libvlc.la \
+               -o -name libvlc.so \) \
+            -print \
+            > "$OUT/generated-build-files.txt" || true
+
+          echo "=== GENERATED LIBVLC LINK RULES ===" \
+            | tee "$OUT/libvlc-link-rules.txt"
+
+          while IFS= read -r file; do
+            case "$file" in
+              */lib/Makefile|*/lib/Makefile.in|*/lib/Makefile.am)
+                echo "" >> "$OUT/libvlc-link-rules.txt"
+                echo "FILE: $file" >> "$OUT/libvlc-link-rules.txt"
+
+                grep -nE \
+                  'libvlc(_la)?_LDFLAGS|libvlc_la_LIBADD|libvlc_la_DEPENDENCIES|libvlc\.la:|libvlc\.so|LINK[[:space:]]*=' \
+                  "$file" \
+                  >> "$OUT/libvlc-link-rules.txt" || true
+                ;;
+            esac
+          done < <(
+            find "$VLC_DIR" -type f \
+              \( -name Makefile \
+                 -o -name Makefile.in \
+                 -o -name Makefile.am \) \
+              -print 2>/dev/null
+          )
+
+          # Collect generated Libtool configuration.
+          echo "=== LIBTOOL CONFIGURATION ===" \
+            | tee "$OUT/libtool-config-index.txt"
+
+          while IFS= read -r file; do
+            echo "LIBTOOL: $file" \
+              >> "$OUT/libtool-config-index.txt"
+
+            "$file" --config \
+              > "$OUT/libtool-config-$(basename "$(dirname "$file")").txt" \
+              2>> "$OUT/libtool-config-errors.txt" || true
+          done < <(
+            find "$VLC_DIR" -type f -name libtool -perm -u+x \
+              -print 2>/dev/null
+          )
+
+          # Collect linker-related commands from the build log.
+          if [ -f armv7-module-audit-build.log ]; then
+            grep -nEi \
+              'libvlc\.la|libvlc\.so|libtool.*--mode=link|--mode=link.*libvlc| -Wl,| -shared ' \
+              armv7-module-audit-build.log \
+              | tail -300 \
+              > "$OUT/build-log-linker-commands.txt" || true
+          fi
+
+          # Record all generated module registration source files.
+          find "$VLC_DIR" -type f \
+            -name 'libvlcjni-modules.c' \
+            -print \
+            > "$OUT/module-registration-files.txt" || true
+
+          echo ""
+          echo "Generated linker diagnostics collected."
+          echo "No linker map has been injected at this stage."
+
+      # --------------------------------------------------
       # 7. VERIFY VLC ENGINE BASE COMMIT
       # --------------------------------------------------
 
@@ -338,6 +397,8 @@ jobs:
 
           VLC_REPO="libvlcjni/vlc"
 
+          test -d "$VLC_REPO/.git"
+
           git -C "$VLC_REPO" cat-file -e \
             "$VLC_TESTED_HASH^{commit}"
 
@@ -345,6 +406,7 @@ jobs:
             --is-ancestor "$VLC_TESTED_HASH" HEAD
 
           echo "VLC Engine base commit: PASS"
+          echo "Expected base: $VLC_TESTED_HASH"
           echo "Actual VLC Engine HEAD:"
           git -C "$VLC_REPO" log -1 --format='%H %s'
 
@@ -530,8 +592,9 @@ jobs:
               "They are not exact final linked contributions.",
               "Static archives may contain unused members.",
               "Linker garbage collection affects final binary size.",
-              "This workflow does not currently generate a linker map.",
-              "Therefore exact linked-member size attribution is not available yet.",
+              "Linker diagnostics are collected separately.",
+              "A linker map is not generated by this workflow yet.",
+              "Exact linked-member size attribution is therefore not available yet.",
           ]
 
           (audit / "module-size-summary.txt").write_text(
@@ -539,25 +602,29 @@ jobs:
               encoding="utf-8"
           )
 
-          # Registered VLC module list.
-          modules_c = (
-              vlc /
-              "build-android-arm-linux-androideabi" /
-              "ndk" /
-              "libvlcjni-modules.c"
+          # Find and collect registered VLC module source.
+          module_files = list(
+              vlc.rglob("libvlcjni-modules.c")
           )
 
-          if modules_c.exists():
-              (audit / "registered-modules.txt").write_text(
-                  modules_c.read_text(errors="replace"),
-                  encoding="utf-8"
-              )
+          if module_files:
+              with (audit / "registered-modules.txt").open(
+                  "w", encoding="utf-8"
+              ) as out:
+                  for module_file in module_files:
+                      out.write(
+                          f"\n===== {module_file} =====\n"
+                      )
+                      out.write(
+                          module_file.read_text(errors="replace")
+                      )
 
           print("\n".join(lines))
           print("")
           print("Archive files found:", len(archive_rows))
           print("Object files found:", len(object_rows))
           print("Native libraries found:", len(binary_rows))
+          print("Module registration files:", len(module_files))
           print("Audit report generation: PASS")
           PY
 
