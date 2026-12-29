@@ -85,67 +85,85 @@ jobs:
 
           path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
           source = path.read_text()
+          
+def patch_multiline(name, remove_options, add_options):
+    global source
 
-          def patch_multiline(name, remove_options, add_options):
-              global source
+    lines = source.splitlines(keepends=True)
+    candidates = []
 
-              pattern = re.compile(
-                  r'(?m)^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"'
-              )
+    for i, line in enumerate(lines):
+        if not re.match(
+            r'^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"',
+            line
+        ):
+            continue
 
-              matches = list(pattern.finditer(source))
+        # Only accept a real multiline assignment.
+        # Ignore later one-line variable appends.
+        rhs = line.split('=', 1)[1].strip()
 
-              if len(matches) != 1:
-                  raise SystemExit(
-                      f"ERROR: {name}: expected one assignment, "
-                      f"found {len(matches)}"
-                  )
+        if rhs not in ('"\\', '"'):
+            continue
 
-              body_start = matches[0].end()
-              closing = source.find('"', body_start)
+        closing = None
 
-              if closing < 0:
-                  raise SystemExit(
-                      f"ERROR: closing quote missing: {name}"
-                  )
+        for j in range(i + 1, len(lines)):
+            if lines[j].strip() == '"':
+                closing = j
+                break
 
-              body = source[body_start:closing]
-              found = set()
-              kept = []
+            if re.match(
+                r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
+                lines[j]
+            ):
+                break
 
-              for line in body.splitlines(keepends=True):
-                  option = line.strip().rstrip("\\").strip()
+        if closing is not None:
+            candidates.append((i, closing))
 
-                  if option in remove_options:
-                      found.add(option)
-                  else:
-                      kept.append(line)
+    if len(candidates) != 1:
+        raise SystemExit(
+            f"ERROR: {name}: expected one multiline block, "
+            f"found {len(candidates)}"
+        )
 
-              missing = remove_options - found
+    start, end = candidates[0]
 
-              if missing:
-                  raise SystemExit(
-                      f"ERROR: {name}: expected options missing: "
-                      f"{sorted(missing)}"
-                  )
+    found = set()
+    kept = []
 
-              new_body = "".join(kept)
+    for line in lines[start + 1:end]:
+        option = line.strip().rstrip("\\").strip()
 
-              if new_body and not new_body.endswith("\n"):
-                  new_body += "\n"
+        if option in remove_options:
+            found.add(option)
+        else:
+            kept.append(line)
 
-              for option in add_options:
-                  new_body += "    " + option + " \\\n"
+    missing = remove_options - found
 
-              source = (
-                  source[:body_start]
-                  + new_body
-                  + source[closing:]
-              )
+    if missing:
+        raise SystemExit(
+            f"ERROR: {name}: expected options missing: "
+            f"{sorted(missing)}"
+        )
 
-              print(f"PATCHED: {name}")
-              print("Removed:", sorted(found))
-              print("Added:", sorted(add_options))
+    new_body = "".join(kept)
+
+    if new_body and not new_body.endswith("\n"):
+        new_body += "\n"
+
+    for option in sorted(add_options):
+        new_body += "    " + option + " \\\n"
+
+    lines[start + 1:end] = [new_body]
+
+    source = "".join(lines)
+
+    print(f"PATCHED: {name}")
+    print("Removed:", sorted(found))
+    print("Added:", sorted(add_options))
 
           # 1. Add disc-disable to the actual Contrib bootstrap arguments.
           lines = source.splitlines(keepends=True)
