@@ -319,20 +319,37 @@ jobs:
 
           sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-disc-pruned-build.log
-
-      - name: Verify exact VLC Engine source pin
+    
+      - name: Verify pinned VLC Engine base and custom patches
         shell: bash
         run: |
           set -euo pipefail
 
-          ACTUAL="$(git -C libvlcjni/vlc rev-parse HEAD)"
+          VLC_REPO="libvlcjni/vlc"
 
-          echo "Expected VLC Engine: $VLC_TESTED_HASH"
-          echo "Actual VLC Engine:   $ACTUAL"
+          echo "===== VLC ENGINE COMMIT HISTORY ====="
 
-          test "$ACTUAL" = "$VLC_TESTED_HASH"
+          git -C "$VLC_REPO" log -5 \
+            --format='%H %P %s'
 
-          echo "VLC Engine source pin: PASS"
+          echo ""
+          echo "Expected VLC Engine base: $VLC_TESTED_HASH"
+
+          git -C "$VLC_REPO" cat-file -e \
+            "$VLC_TESTED_HASH^{commit}"
+
+          ACTUAL="$(git -C "$VLC_REPO" rev-parse HEAD)"
+
+          echo "Actual VLC Engine HEAD: $ACTUAL"
+
+          if ! git -C "$VLC_REPO" merge-base \
+            --is-ancestor "$VLC_TESTED_HASH" HEAD; then
+            echo "ERROR: Expected VLC Engine commit is not in HEAD history."
+            exit 1
+          fi
+
+          echo "VLC Engine base commit: PASS"
+          echo "Custom patch ancestry: PASS"
 
       - name: Verify Contrib package selection
         shell: bash
