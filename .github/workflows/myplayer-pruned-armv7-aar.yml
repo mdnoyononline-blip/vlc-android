@@ -85,87 +85,85 @@ jobs:
 
           path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
           source = path.read_text()
-          
-def patch_multiline(name, remove_options, add_options):
-    global source
 
-    lines = source.splitlines(keepends=True)
-    candidates = []
+          def patch_multiline(name, remove_options, add_options):
+              global source
 
-    for i, line in enumerate(lines):
-        if not re.match(
-            r'^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"',
-            line
-        ):
-            continue
+              lines = source.splitlines(keepends=True)
+              candidates = []
 
-        # Only accept a real multiline assignment.
-        # Ignore later one-line variable appends.
-        rhs = line.split('=', 1)[1].strip()
+              for i, line in enumerate(lines):
+                  if not re.match(
+                      r'^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"',
+                      line
+                  ):
+                      continue
 
-        if rhs not in ('"\\', '"'):
-            continue
+                  rhs = line.split('=', 1)[1].strip()
 
-        closing = None
+                  # Accept only multiline assignments.
+                  if rhs not in ('"\\', '"'):
+                      continue
 
-        for j in range(i + 1, len(lines)):
-            if lines[j].strip() == '"':
-                closing = j
-                break
+                  closing = None
 
-            if re.match(
-                r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
-                lines[j]
-            ):
-                break
+                  for j in range(i + 1, len(lines)):
+                      if lines[j].strip() == '"':
+                          closing = j
+                          break
 
-        if closing is not None:
-            candidates.append((i, closing))
+                      if re.match(
+                          r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
+                          lines[j]
+                      ):
+                          break
 
-    if len(candidates) != 1:
-        raise SystemExit(
-            f"ERROR: {name}: expected one multiline block, "
-            f"found {len(candidates)}"
-        )
+                  if closing is not None:
+                      candidates.append((i, closing))
 
-    start, end = candidates[0]
+              if len(candidates) != 1:
+                  raise SystemExit(
+                      f"ERROR: {name}: expected one multiline block, "
+                      f"found {len(candidates)}"
+                  )
 
-    found = set()
-    kept = []
+              start, end = candidates[0]
 
-    for line in lines[start + 1:end]:
-        option = line.strip().rstrip("\\").strip()
+              found = set()
+              kept = []
 
-        if option in remove_options:
-            found.add(option)
-        else:
-            kept.append(line)
+              for line in lines[start + 1:end]:
+                  option = line.strip().rstrip("\\").strip()
 
-    missing = remove_options - found
+                  if option in remove_options:
+                      found.add(option)
+                  else:
+                      kept.append(line)
 
-    if missing:
-        raise SystemExit(
-            f"ERROR: {name}: expected options missing: "
-            f"{sorted(missing)}"
-        )
+              missing = remove_options - found
 
-    new_body = "".join(kept)
+              if missing:
+                  raise SystemExit(
+                      f"ERROR: {name}: expected options missing: "
+                      f"{sorted(missing)}"
+                  )
 
-    if new_body and not new_body.endswith("\n"):
-        new_body += "\n"
+              new_body = "".join(kept)
 
-    for option in sorted(add_options):
-        new_body += "    " + option + " \\\n"
+              if new_body and not new_body.endswith("\n"):
+                  new_body += "\n"
 
-    lines[start + 1:end] = [new_body]
+              for option in sorted(add_options):
+                  new_body += "    " + option + " \\\n"
 
-    source = "".join(lines)
+              lines[start + 1:end] = [new_body]
+              source = "".join(lines)
 
-    print(f"PATCHED: {name}")
-    print("Removed:", sorted(found))
-    print("Added:", sorted(add_options))
+              print(f"PATCHED: {name}")
+              print("Removed:", sorted(found))
+              print("Added:", sorted(add_options))
 
-          # 1. Add disc-disable to the actual Contrib bootstrap arguments.
+          # 1. Add optical-disc disable to Contrib bootstrap.
           lines = source.splitlines(keepends=True)
 
           bootstrap_hits = [
@@ -180,14 +178,15 @@ def patch_multiline(name, remove_options, add_options):
               )
 
           hit = bootstrap_hits[0]
+
           bootstrap_context = "".join(
               lines[max(0, hit - 3):min(len(lines), hit + 3)]
           )
 
           if "VLC_CONTRIB_ARGS" not in bootstrap_context:
               raise SystemExit(
-                  "ERROR: Bootstrap call does not visibly use "
-                  "VLC_CONTRIB_ARGS. No change made."
+                  "ERROR: Bootstrap call does not use "
+                  "VLC_CONTRIB_ARGS."
               )
 
           call_start = None
@@ -223,7 +222,7 @@ def patch_multiline(name, remove_options, add_options):
           print("PATCHED: VLC_CONTRIB_ARGS")
           print("Added: --disable-disc")
 
-          # 2. Remove Blu-ray enable from the main configure block.
+          # 2. Patch the main VLC configure block.
           patch_multiline(
               "VLC_CONFIGURE_ARGS",
               {
@@ -236,7 +235,7 @@ def patch_multiline(name, remove_options, add_options):
               },
           )
 
-          # 3. Remove the separate GPL DVD-read enable.
+          # 3. Remove separate GPL DVD-read enable.
           old = '--enable-live555 --enable-dvdread'
           new = '--enable-live555'
 
@@ -418,4 +417,3 @@ def patch_multiline(name, remove_options, add_options):
             disc-pruning-patch-report.txt
           if-no-files-found: warn
           retention-days: 14
-          
