@@ -33,6 +33,7 @@ jobs:
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
     steps:
+
       # --------------------------------------------------
       # 1. CHECKOUT MY PLAYER SOURCE
       # --------------------------------------------------
@@ -277,10 +278,10 @@ jobs:
           echo "Optical disc configuration verification: PASS"
 
       # --------------------------------------------------
-      # 5. PREPARE LINKER MAP
+      # 5. INSPECT VLC LINKER CONFIGURATION
       # --------------------------------------------------
 
-  - name: Inspect actual VLC linker build configuration
+      - name: Inspect actual VLC linker build configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -348,44 +349,7 @@ jobs:
           git -C "$VLC_REPO" log -1 --format='%H %s'
 
       # --------------------------------------------------
-      # 8. VERIFY LINKER MAP
-      # --------------------------------------------------
-
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          MAP_FILE="$GITHUB_WORKSPACE/libvlc-armv7-linker-map.txt"
-
-          if [ ! -s "$MAP_FILE" ]; then
-            echo "ERROR: Linker map was not generated."
-            echo "Checking build log for linker map references..."
-
-            grep -niE 'linker map|Map=|libvlc-armv7-linker-map' \
-              armv7-module-audit-build.log || true
-
-            exit 1
-          fi
-
-          echo "======================================"
-          echo "ARMv7 LINKER MAP"
-          echo "======================================"
-
-          ls -lh "$MAP_FILE"
-          wc -l "$MAP_FILE"
-
-          echo "======================================"
-          echo "LARGEST LINKER MAP INPUT ENTRIES"
-          echo "======================================"
-
-          grep -E '\.a\([^)]*\.o\)' "$MAP_FILE" \
-            | sort -u \
-            | head -200 || true
-
-          echo "Linker map verification: PASS"
-
-      # --------------------------------------------------
-      # 9. GENERATE MODULE SIZE REPORTS
+      # 8. GENERATE MODULE SIZE REPORTS
       # --------------------------------------------------
 
       - name: Generate module and binary size reports
@@ -565,8 +529,9 @@ jobs:
               "Archive and object sizes are input-file sizes.",
               "They are not exact final linked contributions.",
               "Static archives may contain unused members.",
-              "Linker garbage collection affects final size.",
-              "Use the linker map for linked-member analysis.",
+              "Linker garbage collection affects final binary size.",
+              "This workflow does not currently generate a linker map.",
+              "Therefore exact linked-member size attribution is not available yet.",
           ]
 
           (audit / "module-size-summary.txt").write_text(
@@ -597,7 +562,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 10. INSPECT ELF SECTIONS
+      # 9. INSPECT ELF SECTIONS
       # --------------------------------------------------
 
       - name: Inspect ELF sections
@@ -621,7 +586,7 @@ jobs:
           fi
 
       # --------------------------------------------------
-      # 11. UPLOAD AUDIT REPORTS AND LINKER MAP
+      # 10. UPLOAD AUDIT REPORTS
       # --------------------------------------------------
 
       - name: Upload module size audit reports
@@ -632,12 +597,11 @@ jobs:
           path: |
             module-size-audit/
             armv7-module-audit-build.log
-            libvlc-armv7-linker-map.txt
           if-no-files-found: warn
           retention-days: 30
 
       # --------------------------------------------------
-      # 12. UPLOAD GENERATED AAR
+      # 11. UPLOAD GENERATED AAR
       # --------------------------------------------------
 
       - name: Upload generated ARMv7 AAR
