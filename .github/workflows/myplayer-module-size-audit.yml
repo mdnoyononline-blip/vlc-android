@@ -280,78 +280,37 @@ jobs:
       # 5. PREPARE LINKER MAP
       # --------------------------------------------------
 
-      - name: Configure libvlc.so linker map
+            - name: Inspect actual VLC linker build configuration
         shell: bash
         run: |
           set -euo pipefail
 
-          ANDROID_MK="libvlcjni/libvlc/jni/Android.mk"
-          MAP_FILE="$GITHUB_WORKSPACE/libvlc-armv7-linker-map.txt"
+          echo "======================================"
+          echo "ANDROID.MK FILES"
+          echo "======================================"
 
-          if [ ! -f "$ANDROID_MK" ]; then
-            echo "ERROR: Android.mk not found:"
-            echo "$ANDROID_MK"
-            echo "Cannot safely configure linker map."
-            exit 1
-          fi
+          find libvlcjni -name 'Android.mk' -type f -print
 
-          cp "$ANDROID_MK" "$ANDROID_MK.original"
+          echo "======================================"
+          echo "VLC MODULE DECLARATIONS"
+          echo "======================================"
 
-          python3 - "$ANDROID_MK" "$MAP_FILE" <<'PY'
-          import sys
-          from pathlib import Path
+          grep -RniE \
+            'LOCAL_MODULE|libvlc\.so|libvlc_la_LDFLAGS|libvlc.*LDFLAGS' \
+            libvlcjni/buildsystem \
+            libvlcjni/libvlc \
+            2>/dev/null | head -250 || true
 
-          path = Path(sys.argv[1])
-          map_file = sys.argv[2]
+          echo "======================================"
+          echo "VLC LINKER CONFIGURATION"
+          echo "======================================"
 
-          lines = path.read_text().splitlines()
+          find libvlcjni -type f \
+            \( -name 'Makefile.am' -o -name 'Makefile.in' \
+               -o -name 'Makefile' -o -name '*.mk' \) \
+            -print | head -150
 
-          module_indexes = [
-              i for i, line in enumerate(lines)
-              if line.strip() == "LOCAL_MODULE := vlc"
-          ]
-
-          if len(module_indexes) != 1:
-              raise SystemExit(
-                  "ERROR: Expected exactly one "
-                  f"'LOCAL_MODULE := vlc'; found {len(module_indexes)}"
-              )
-
-          start = module_indexes[0]
-
-          end = None
-
-          for i in range(start + 1, len(lines)):
-              if "include $(BUILD_SHARED_LIBRARY)" in lines[i]:
-                  end = i
-                  break
-
-          if end is None:
-              raise SystemExit(
-                  "ERROR: VLC BUILD_SHARED_LIBRARY marker not found"
-              )
-
-          block = lines[start:end]
-
-          if any("libvlc-armv7-linker-map.txt" in x for x in block):
-              raise SystemExit(
-                  "ERROR: Linker map flag already exists"
-              )
-
-          lines.insert(
-              end,
-              f"LOCAL_LDFLAGS += -Wl,-Map={map_file},--cref"
-          )
-
-          path.write_text("\n".join(lines) + "\n")
-
-          print("Linker map flag added.")
-          print("Map output:", map_file)
-          PY
-
-          grep -Fq "libvlc-armv7-linker-map.txt" "$ANDROID_MK"
-
-          echo "Linker map configuration: PASS"
+          echo "Source inspection completed."
 
       # --------------------------------------------------
       # 6. BUILD ARMV7 LIBVLC AND AAR
