@@ -1,0 +1,518 @@
+name: MY Player - ARMv7 VLC Module Size Audit
+
+on:
+  push:
+    branches:
+      - myplayer-source-pruning
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: myplayer-armv7-module-audit
+  cancel-in-progress: false
+
+jobs:
+  module-size-audit:
+    name: Build and Audit VLC Module Sizes (ARMv7)
+    runs-on: ubuntu-latest
+
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+      options: --user 0
+
+    env:
+      ANDROID_SDK: /sdk/android-sdk-linux
+      ANDROID_HOME: /sdk/android-sdk-linux
+      ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
+
+      LIBVLC_ANDROID_VERSION: 3.7.8
+      LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+      VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
+
+    steps:
+      - name: Checkout MY Player source
+        uses: actions/checkout@v4
+        with:
+          ref: myplayer-source-pruning
+          fetch-depth: 0
+
+      - name: Configure build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config --global user.email "myplayer-build@users.noreply.github.com"
+          git config --global user.name "MY Player Build"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          test -f "$ANDROID_NDK/ndk-build"
+          grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
+
+          echo "Android NDK: PASS"
+          echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
+          echo "LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
+          echo "VLC Engine base: $VLC_TESTED_HASH"
+
+      - name: Checkout official LibVLCJNI
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone \
+            --single-branch \
+            --branch libvlcjni-3.x \
+            https://code.videolan.org/videolan/libvlcjni.git \
+            libvlcjni
+
+          git -C libvlcjni checkout --detach "$LIBVLCJNI_TESTED_HASH"
+
+          test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
+
+          echo "Official LibVLCJNI source pin: PASS"
+
+      - name: Apply optical disc pruning configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="libvlcjni/buildsystem/compile-libvlc.sh"
+          test -f "$FILE"
+
+          cp "$FILE" "$FILE.original"
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
+          source = path.read_text()
+
+          def patch_multiline(name, remove_options, add_options):
+              global source
+
+              lines = source.splitlines(keepends=True)
+              candidates = []
+
+              for i, line in enumerate(lines):
+                  if not re.match(
+                      r'^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"',
+                      line
+                  ):
+                      continue
+
+                  rhs = line.split("=", 1)[1].strip()
+
+                  if not (
+                      rhs == '"'
+                      or (rhs.startswith('"') and rhs.endswith("\\"))
+                  ):
+                      continue
+
+                  closing = None
+
+                  for j in range(i + 1, len(lines)):
+                      if lines[j].strip() == '"':
+                          closing = j
+                          break
+
+                      if re.match(
+                          r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
+                          lines[j]
+                      ):
+                          break
+
+                  if closing is not None:
+                      candidates.append((i, closing))
+
+              if len(candidates) != 1:
+                  raise SystemExit(
+                      f"ERROR: {name}: expected one block, "
+                      f"found {len(candidates)}"
+                  )
+
+              start, end = candidates[0]
+              found = set()
+              kept = []
+
+              for line in lines[start + 1:end]:
+                  option = line.strip().rstrip("\\").strip()
+
+                  if option in remove_options:
+                      found.add(option)
+                  else:
+                      kept.append(line)
+
+              missing = remove_options - found
+
+              if missing:
+                  raise SystemExit(
+                      f"ERROR: {name}: missing options {sorted(missing)}"
+                  )
+
+              new_body = "".join(kept)
+
+              if new_body and not new_body.endswith("\n"):
+                  new_body += "\n"
+
+              for option in sorted(add_options):
+                  new_body += "    " + option + " \\\n"
+
+              lines[start + 1:end] = [new_body]
+              source = "".join(lines)
+
+              print(f"PATCHED: {name}")
+              print("Removed:", sorted(found))
+              print("Added:", sorted(add_options))
+
+          # Add optical-disc disable to Contrib bootstrap.
+          lines = source.splitlines(keepends=True)
+
+          hits = [
+              i for i, line in enumerate(lines)
+              if "../bootstrap" in line
+          ]
+
+          if len(hits) != 1:
+              raise SystemExit(
+                  f"Expected one bootstrap call; found {len(hits)}"
+              )
+
+          hit = hits[0]
+          context = "".join(lines[max(0, hit - 3):hit + 3])
+
+          if "VLC_CONTRIB_ARGS" not in context:
+              raise SystemExit("Bootstrap does not use VLC_CONTRIB_ARGS")
+
+          call_start = None
+
+          for i in range(hit, max(-1, hit - 8), -1):
+              if "(cd " in lines[i]:
+                  call_start = i
+                  break
+
+          if call_start is None:
+              raise SystemExit("Cannot locate bootstrap subshell")
+
+          if "--disable-disc" in source:
+              raise SystemExit("--disable-disc already exists")
+
+          indent = re.match(r'[ \t]*', lines[call_start]).group(0)
+
+          lines.insert(
+              call_start,
+              indent +
+              'VLC_CONTRIB_ARGS="${VLC_CONTRIB_ARGS:-} --disable-disc"\n'
+          )
+
+          source = "".join(lines)
+
+          print("Added Contrib option: --disable-disc")
+
+          # Main VLC configure options.
+          patch_multiline(
+              "VLC_CONFIGURE_ARGS",
+              {"--enable-bluray"},
+              {
+                  "--disable-dvdread",
+                  "--disable-dvdnav",
+                  "--disable-bluray",
+              },
+          )
+
+          # Remove separate GPL DVD-read enable.
+          old = "--enable-live555 --enable-dvdread"
+          new = "--enable-live555"
+
+          if source.count(old) != 1:
+              raise SystemExit("GPL DVD-read override count is not one")
+
+          source = source.replace(old, new, 1)
+
+          # Disc module blacklist.
+          patch_multiline(
+              "VLC_MODULE_BLACKLIST",
+              set(),
+              {".*(dvdread|dvdnav|bluray|cdda|vcd).*"},
+          )
+
+          path.write_text(source)
+
+          print("Optical disc pruning configuration: PASS")
+          PY
+
+          grep -Fq -- '--disable-disc' "$FILE"
+          grep -Fq -- '--disable-dvdread' "$FILE"
+          grep -Fq -- '--disable-dvdnav' "$FILE"
+          grep -Fq -- '--disable-bluray' "$FILE"
+
+          if grep -nE -- 'enable-(dvdread|dvdnav|bluray)' "$FILE"; then
+            echo "ERROR: Optical disc enable option remains"
+            exit 1
+          fi
+
+          echo "Optical disc configuration verification: PASS"
+
+      - name: Build ARMv7 LibVLC
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x buildsystem/compile.sh
+
+          sh -x ./buildsystem/compile.sh -l -a arm \
+            2>&1 | tee armv7-module-audit-build.log
+
+      - name: Verify VLC Engine source ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC_REPO="libvlcjni/vlc"
+
+          git -C "$VLC_REPO" cat-file -e \
+            "$VLC_TESTED_HASH^{commit}"
+
+          git -C "$VLC_REPO" merge-base \
+            --is-ancestor "$VLC_TESTED_HASH" HEAD
+
+          echo "VLC Engine base commit: PASS"
+          git -C "$VLC_REPO" log -1 --format='%H %s'
+
+      - name: Generate module and binary size reports
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p module-size-audit
+
+          export AUDIT_DIR="$PWD/module-size-audit"
+          export VLC_DIR="$PWD/libvlcjni/vlc"
+          export AAR_DIR="$PWD/libvlcjni/libvlc/build/outputs/aar"
+
+          python3 - <<'PY'
+          import os
+          import csv
+          import subprocess
+          from pathlib import Path
+
+          audit = Path(os.environ["AUDIT_DIR"])
+          vlc = Path(os.environ["VLC_DIR"])
+          aar_dir = Path(os.environ["AAR_DIR"])
+
+          archive_rows = []
+          object_rows = []
+          binary_rows = []
+
+          def size_of(path):
+              try:
+                  return path.stat().st_size
+              except OSError:
+                  return 0
+
+          def mb(n):
+              return round(n / (1024 * 1024), 4)
+
+          # Find static archives and object files.
+          search_roots = [
+              vlc / "build-android-arm-linux-androideabi",
+              vlc / "contrib" / "contrib-android-arm-linux-androideabi",
+          ]
+
+          for root in search_roots:
+              if not root.exists():
+                  continue
+
+              for p in root.rglob("*"):
+                  if not p.is_file():
+                      continue
+
+                  rel = str(p.relative_to(vlc))
+
+                  if p.suffix == ".a":
+                      archive_rows.append({
+                          "file": rel,
+                          "size_bytes": size_of(p),
+                          "size_MiB": mb(size_of(p)),
+                      })
+
+                  elif p.suffix == ".o":
+                      object_rows.append({
+                          "file": rel,
+                          "size_bytes": size_of(p),
+                          "size_MiB": mb(size_of(p)),
+                      })
+
+          # Locate produced AAR and extract its native libraries.
+          aar_files = list(aar_dir.glob("*.aar"))
+
+          if not aar_files:
+              raise SystemExit("ERROR: No AAR was generated")
+
+          aar = max(aar_files, key=size_of)
+
+          extract = audit / "aar-extracted"
+          extract.mkdir(exist_ok=True)
+
+          subprocess.run(
+              ["unzip", "-q", "-o", str(aar), "-d", str(extract)],
+              check=True
+          )
+
+          native_dir = extract / "jni" / "armeabi-v7a"
+
+          if not native_dir.exists():
+              raise SystemExit("ERROR: ARMv7 native directory missing")
+
+          for p in sorted(native_dir.glob("*.so")):
+              binary_rows.append({
+                  "file": p.name,
+                  "size_bytes": size_of(p),
+                  "size_MiB": mb(size_of(p)),
+              })
+
+          def write_csv(filename, rows):
+              if not rows:
+                  (audit / filename).write_text("No files found\n")
+                  return
+
+              with (audit / filename).open(
+                  "w", newline="", encoding="utf-8"
+              ) as f:
+                  writer = csv.DictWriter(
+                      f, fieldnames=list(rows[0].keys())
+                  )
+                  writer.writeheader()
+                  writer.writerows(rows)
+
+          archive_rows.sort(
+              key=lambda x: x["size_bytes"], reverse=True
+          )
+          object_rows.sort(
+              key=lambda x: x["size_bytes"], reverse=True
+          )
+          binary_rows.sort(
+              key=lambda x: x["size_bytes"], reverse=True
+          )
+
+          write_csv("static-archive-sizes.csv", archive_rows)
+          write_csv("object-file-sizes.csv", object_rows)
+          write_csv("aar-native-library-sizes.csv", binary_rows)
+
+          # Text summary.
+          lines = [
+              "MY PLAYER ARMv7 MODULE SIZE AUDIT",
+              "=================================",
+              "",
+              f"AAR: {aar.name}",
+              f"AAR size: {mb(size_of(aar))} MiB",
+              "",
+              "NATIVE LIBRARY SIZES",
+              "--------------------",
+          ]
+
+          for row in binary_rows:
+              lines.append(
+                  f'{row["file"]}: {row["size_MiB"]} MiB'
+              )
+
+          lines += [
+              "",
+              "LARGEST STATIC ARCHIVES",
+              "-----------------------",
+          ]
+
+          for row in archive_rows[:100]:
+              lines.append(
+                  f'{row["size_MiB"]:>10} MiB  {row["file"]}'
+              )
+
+          lines += [
+              "",
+              "LARGEST OBJECT FILES",
+              "--------------------",
+          ]
+
+          for row in object_rows[:150]:
+              lines.append(
+                  f'{row["size_MiB"]:>10} MiB  {row["file"]}'
+              )
+
+          lines += [
+              "",
+              "IMPORTANT LIMITATION",
+              "--------------------",
+              "Archive and object file sizes are input-file sizes.",
+              "They are NOT exact per-module contributions to libvlc.so.",
+              "Static archives may contain unused members.",
+              "Linker garbage collection and duplicate code affect final size.",
+              "A linker map is needed for precise linked contribution.",
+          ]
+
+          (audit / "module-size-summary.txt").write_text(
+              "\n".join(lines) + "\n",
+              encoding="utf-8"
+          )
+
+          # Record registered VLC module names.
+          modules_c = (
+              vlc /
+              "build-android-arm-linux-androideabi" /
+              "ndk" /
+              "libvlcjni-modules.c"
+          )
+
+          if modules_c.exists():
+              (audit / "registered-modules.txt").write_text(
+                  modules_c.read_text(errors="replace"),
+                  encoding="utf-8"
+              )
+
+          print("\n".join(lines))
+          print("")
+          print("Archive files found:", len(archive_rows))
+          print("Object files found:", len(object_rows))
+          print("Native libraries found:", len(binary_rows))
+          print("Audit report generation: PASS")
+          PY
+
+      - name: Inspect ELF sections
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          LIB="module-size-audit/aar-extracted/jni/armeabi-v7a/libvlc.so"
+          test -s "$LIB"
+
+          NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          LLVM_SIZE="$NDK_BIN/llvm-size"
+
+          if [ -x "$LLVM_SIZE" ]; then
+            "$LLVM_SIZE" -A "$LIB" \
+              | tee module-size-audit/libvlc-elf-sections.txt
+          else
+            echo "llvm-size not found in expected NDK path" \
+              | tee module-size-audit/libvlc-elf-sections.txt
+          fi
+
+      - name: Upload module size audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-ARMv7-Module-Size-Audit
+          path: |
+            module-size-audit/
+            armv7-module-audit-build.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload generated ARMv7 AAR
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-ARMv7-AAR-From-Size-Audit
+          path: libvlcjni/libvlc/build/outputs/aar/*.aar
+          if-no-files-found: error
+          retention-days: 14
