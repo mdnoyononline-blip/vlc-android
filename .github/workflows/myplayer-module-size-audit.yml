@@ -280,7 +280,7 @@ jobs:
       # 5. PREPARE LINKER MAP
       # --------------------------------------------------
 
-            - name: Inspect actual VLC linker build configuration
+  - name: Inspect actual VLC linker build configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -351,7 +351,6 @@ jobs:
       # 8. VERIFY LINKER MAP
       # --------------------------------------------------
 
-      - name: Verify ARMv7 linker map
         shell: bash
         run: |
           set -euo pipefail
