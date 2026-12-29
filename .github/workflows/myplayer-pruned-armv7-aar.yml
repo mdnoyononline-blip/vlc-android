@@ -31,16 +31,19 @@ jobs:
           ref: myplayer-source-pruning
           fetch-depth: 0
 
-      - name: Verify Android build environment
+      - name: Configure Git identity and build environment
         shell: bash
         run: |
           set -euo pipefail
 
+          git config --global user.email "myplayer-build@users.noreply.github.com"
+          git config --global user.name "MY Player Build"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
           test -f "$ANDROID_NDK/ndk-build"
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
 
+          echo "Git identity: PASS"
           echo "Android NDK: PASS"
           echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
           echo "LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
@@ -101,8 +104,12 @@ jobs:
 
                   rhs = line.split('=', 1)[1].strip()
 
-                  # Accept only multiline assignments.
-                  if rhs not in ('"\\', '"'):
+                  # Accept quote-only or quote-plus-continuation
+                  # multiline assignments, including: VAR=" \
+                  if not (
+                      rhs == '"'
+                      or (rhs.startswith('"') and rhs.endswith('\\'))
+                  ):
                       continue
 
                   closing = None
