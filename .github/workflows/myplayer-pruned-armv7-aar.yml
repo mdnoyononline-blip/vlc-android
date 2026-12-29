@@ -37,8 +37,6 @@ jobs:
           set -euo pipefail
 
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git config --global user.name "MY Player Build"
-          git config --global user.email "myplayer-build@users.noreply.github.com"
 
           test -f "$ANDROID_NDK/ndk-build"
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
@@ -65,134 +63,228 @@ jobs:
 
           echo "Official LibVLCJNI source pin: PASS"
 
-      - name: Apply optical disc removal to build configuration
+      - name: Patch optical disc build options
         shell: bash
         run: |
           set -euo pipefail
 
+          FILE="libvlcjni/buildsystem/compile-libvlc.sh"
+          test -f "$FILE"
+
+          cp "$FILE" "$FILE.original"
+
+          echo "===== ORIGINAL DISC OPTIONS ====="
+
+          grep -n -C 3 -E \
+            'VLC_CONTRIB_ARGS|VLC_CONFIGURE_ARGS|VLC_MODULE_BLACKLIST|enable-dvdread|enable-dvdnav|enable-bluray|../bootstrap' \
+            "$FILE" || true
+
           python3 - <<'PY' | tee disc-pruning-patch-report.txt
           from pathlib import Path
+          import re
 
           path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
+          source = path.read_text()
 
-          if not path.is_file():
-              raise SystemExit("ERROR: compile-libvlc.sh not found")
+          def patch_multiline(name, remove_options, add_options):
+              global source
 
-          lines = path.read_text().splitlines(keepends=True)
+              pattern = re.compile(
+                  r'(?m)^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"'
+              )
 
-          def edit_block(name, remove_options, add_options):
-              starts = [
-                  i for i, line in enumerate(lines)
-                  if line.startswith(name + '="')
-              ]
+              matches = list(pattern.finditer(source))
 
-              if len(starts) != 1:
+              if len(matches) != 1:
                   raise SystemExit(
-                      f"ERROR: Expected exactly one {name} block; "
-                      f"found {len(starts)}"
+                      f"ERROR: {name}: expected one assignment, "
+                      f"found {len(matches)}"
                   )
 
-              start = starts[0]
+              body_start = matches[0].end()
+              closing = source.find('"', body_start)
 
-              ends = [
-                  i for i in range(start + 1, len(lines))
-                  if lines[i].strip() == '"'
-              ]
-
-              if len(ends) != 1:
+              if closing < 0:
                   raise SystemExit(
-                      f"ERROR: Expected exactly one closing quote "
-                      f"for {name}; found {len(ends)}"
+                      f"ERROR: closing quote missing: {name}"
                   )
 
-              end = ends[0]
-              body = lines[start + 1:end]
-
+              body = source[body_start:closing]
               found = set()
+              kept = []
 
-              filtered = []
+              for line in body.splitlines(keepends=True):
+                  option = line.strip().rstrip("\\").strip()
 
-              for line in body:
-                  stripped = line.strip()
-
-                  if stripped in remove_options:
-                      found.add(stripped)
-                      continue
-
-                  filtered.append(line)
+                  if option in remove_options:
+                      found.add(option)
+                  else:
+                      kept.append(line)
 
               missing = remove_options - found
 
               if missing:
                   raise SystemExit(
-                      f"ERROR: Expected original options missing "
-                      f"in {name}: {sorted(missing)}"
+                      f"ERROR: {name}: expected options missing: "
+                      f"{sorted(missing)}"
                   )
 
-              additions = [
-                  "    " + option + " \\\n"
-                  for option in add_options
-              ]
+              new_body = "".join(kept)
 
-              lines[start + 1:end] = filtered + additions
+              if new_body and not new_body.endswith("\n"):
+                  new_body += "\n"
+
+              for option in add_options:
+                  new_body += "    " + option + " \\\n"
+
+              source = (
+                  source[:body_start]
+                  + new_body
+                  + source[closing:]
+              )
 
               print(f"PATCHED: {name}")
-              print("Removed:", ", ".join(sorted(found)))
-              print("Added:", ", ".join(add_options))
+              print("Removed:", sorted(found))
+              print("Added:", sorted(add_options))
 
-          edit_block(
-              "VLC_BOOTSTRAP_ARGS",
-              {
-                  "--enable-dvdread",
-                  "--enable-dvdnav",
-              },
-              {
-                  "--disable-disc",
-              }
+          # 1. Add disc-disable to the actual Contrib bootstrap arguments.
+          lines = source.splitlines(keepends=True)
+
+          bootstrap_hits = [
+              i for i, line in enumerate(lines)
+              if "../bootstrap" in line
+          ]
+
+          if len(bootstrap_hits) != 1:
+              raise SystemExit(
+                  "ERROR: Expected one Contrib bootstrap call; "
+                  f"found {len(bootstrap_hits)}"
+              )
+
+          hit = bootstrap_hits[0]
+          bootstrap_context = "".join(
+              lines[max(0, hit - 3):min(len(lines), hit + 3)]
           )
 
-          edit_block(
+          if "VLC_CONTRIB_ARGS" not in bootstrap_context:
+              raise SystemExit(
+                  "ERROR: Bootstrap call does not visibly use "
+                  "VLC_CONTRIB_ARGS. No change made."
+              )
+
+          call_start = None
+
+          for i in range(hit, max(-1, hit - 8), -1):
+              if "(cd " in lines[i]:
+                  call_start = i
+                  break
+
+          if call_start is None:
+              raise SystemExit(
+                  "ERROR: Could not locate Contrib bootstrap subshell."
+              )
+
+          if "--disable-disc" in source:
+              raise SystemExit(
+                  "ERROR: --disable-disc already exists; "
+                  "refusing duplicate patch."
+              )
+
+          indent = re.match(
+              r'[ \t]*', lines[call_start]
+          ).group(0)
+
+          lines.insert(
+              call_start,
+              indent
+              + 'VLC_CONTRIB_ARGS="${VLC_CONTRIB_ARGS:-} --disable-disc"\n'
+          )
+
+          source = "".join(lines)
+
+          print("PATCHED: VLC_CONTRIB_ARGS")
+          print("Added: --disable-disc")
+
+          # 2. Remove Blu-ray enable from the main configure block.
+          patch_multiline(
               "VLC_CONFIGURE_ARGS",
               {
-                  "--enable-dvdread",
-                  "--enable-dvdnav",
                   "--enable-bluray",
               },
               {
                   "--disable-dvdread",
                   "--disable-dvdnav",
                   "--disable-bluray",
-                  "--disable-vcd",
-              }
+              },
           )
 
-          edit_block(
+          # 3. Remove the separate GPL DVD-read enable.
+          old = '--enable-live555 --enable-dvdread'
+          new = '--enable-live555'
+
+          count = source.count(old)
+
+          if count != 1:
+              raise SystemExit(
+                  "ERROR: Expected exactly one GPL DVD-read override; "
+                  f"found {count}"
+              )
+
+          source = source.replace(old, new, 1)
+
+          print("PATCHED: GPL configure override")
+          print("Removed: --enable-dvdread")
+          print("Preserved: --enable-live555")
+
+          # 4. Add disc-only module blacklist.
+          patch_multiline(
               "VLC_MODULE_BLACKLIST",
               set(),
               {
                   ".*(dvdread|dvdnav|bluray|cdda|vcd).*",
-              }
+              },
           )
 
-          path.write_text("".join(lines))
+          path.write_text(source)
 
-          print("Optical disc configuration patch: PASS")
+          print("Optical disc patch: PASS")
           PY
 
           echo "===== PATCH VERIFICATION ====="
 
-          grep -nE -- \
-            'disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|dvdread\|dvdnav\|bluray' \
-            libvlcjni/buildsystem/compile-libvlc.sh
+          grep -n -C 2 -E \
+            'disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|dvdread\|dvdnav\|bluray' \
+            "$FILE"
 
           if grep -nE -- \
-            'enable-(dvdread|dvdnav|bluray)' \
-            libvlcjni/buildsystem/compile-libvlc.sh; then
+            'enable-(dvdread|dvdnav|bluray)' "$FILE"; then
             echo "ERROR: Optical disc enable option remains."
             exit 1
           fi
 
-          echo "Disc configuration verification: PASS"
+          grep -Fq -- '--disable-disc' "$FILE"
+          grep -Fq -- '--disable-dvdread' "$FILE"
+          grep -Fq -- '--disable-dvdnav' "$FILE"
+          grep -Fq -- '--disable-bluray' "$FILE"
+
+          echo "Optical disc source patch: PASS"
+
+      - name: Verify network options unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="libvlcjni/buildsystem/compile-libvlc.sh"
+
+          echo "===== NETWORK OPTIONS ====="
+
+          grep -nE \
+            'srt|live555|realrtsp|rtsp|rtmp|http|https|sout|udp|ftp|nfs' \
+            "$FILE" || true
+
+          grep -Fq -- '--enable-live555' "$FILE"
+
+          echo "Network-related source settings retained."
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -259,6 +351,7 @@ jobs:
           if grep -Eiq \
             'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
             "$MODULES_C"; then
+
             echo "ERROR: Optical disc module registered."
 
             grep -Ein \
