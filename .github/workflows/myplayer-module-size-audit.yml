@@ -88,7 +88,42 @@ jobs:
           echo "Official LibVLCJNI source pin: PASS"
 
       # --------------------------------------------------
-      # 4. APPLY OPTICAL DISC PRUNING
+      # 4. EXPORT ANDROID.MK FOR LINKER AUDIT
+      # --------------------------------------------------
+
+      - name: Export Android.mk for Linker Map Audit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FILE="libvlcjni/libvlc/jni/Android.mk"
+
+          if [ ! -s "$FILE" ]; then
+            echo "ERROR: Expected Android.mk not found."
+            echo "Searching LibVLCJNI source..."
+
+            find libvlcjni -type f -name Android.mk -print
+
+            exit 1
+          fi
+
+          cp "$FILE" "$GITHUB_WORKSPACE/Android.mk"
+
+          echo "Android.mk exported successfully."
+          echo "Source: $FILE"
+          echo "Size:"
+          wc -c "$GITHUB_WORKSPACE/Android.mk"
+
+      - name: Upload Android.mk
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Android-MK-Source
+          path: Android.mk
+          if-no-files-found: error
+          retention-days: 30
+
+      # --------------------------------------------------
+      # 5. APPLY OPTICAL DISC PRUNING
       # --------------------------------------------------
 
       - name: Apply optical disc pruning configuration
@@ -278,7 +313,7 @@ jobs:
           echo "Optical disc configuration verification: PASS"
 
       # --------------------------------------------------
-      # 5. ADD GRADLE HTTP 429 RETRY
+      # 6. ADD GRADLE HTTP 429 RETRY
       # --------------------------------------------------
 
       - name: Add Gradle Maven Central rate-limit retry
@@ -355,7 +390,7 @@ jobs:
           echo "Gradle retry configuration verified."
 
       # --------------------------------------------------
-      # 6. BUILD ARMV7 LIBVLC AND AAR
+      # 7. BUILD ARMV7 LIBVLC AND AAR
       # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC
@@ -369,7 +404,7 @@ jobs:
             2>&1 | tee armv7-module-audit-build.log
 
       # --------------------------------------------------
-      # 7. INSPECT GENERATED VLC LINKER RULES
+      # 8. INSPECT GENERATED VLC LINKER RULES
       # --------------------------------------------------
 
       - name: Inspect generated LibVLC linker configuration
@@ -396,7 +431,6 @@ jobs:
               -print 2>/dev/null || true
           } | tee "$OUT/linker-inspection.txt"
 
-          # Collect generated Makefiles and Libtool files.
           find "$VLC_DIR" -type f \
             \( -name Makefile \
                -o -name libtool \
@@ -428,7 +462,6 @@ jobs:
               -print 2>/dev/null
           )
 
-          # Collect generated Libtool configuration.
           echo "=== LIBTOOL CONFIGURATION ===" \
             | tee "$OUT/libtool-config-index.txt"
 
@@ -444,7 +477,6 @@ jobs:
               -print 2>/dev/null
           )
 
-          # Collect linker-related commands from the build log.
           if [ -f armv7-module-audit-build.log ]; then
             grep -nEi \
               'libvlc\.la|libvlc\.so|libtool.*--mode=link|--mode=link.*libvlc| -Wl,| -shared ' \
@@ -453,7 +485,6 @@ jobs:
               > "$OUT/build-log-linker-commands.txt" || true
           fi
 
-          # Record all generated module registration source files.
           find "$VLC_DIR" -type f \
             -name 'libvlcjni-modules.c' \
             -print \
@@ -464,7 +495,7 @@ jobs:
           echo "No linker map has been injected at this stage."
 
       # --------------------------------------------------
-      # 8. VERIFY VLC ENGINE BASE COMMIT
+      # 9. VERIFY VLC ENGINE BASE COMMIT
       # --------------------------------------------------
 
       - name: Verify VLC Engine source ancestry
@@ -488,7 +519,7 @@ jobs:
           git -C "$VLC_REPO" log -1 --format='%H %s'
 
       # --------------------------------------------------
-      # 9. GENERATE MODULE SIZE REPORTS
+      # 10. GENERATE MODULE SIZE REPORTS
       # --------------------------------------------------
 
       - name: Generate module and binary size reports
@@ -525,7 +556,6 @@ jobs:
           def mb(n):
               return round(n / (1024 * 1024), 4)
 
-          # Static archives and object files.
           search_roots = [
               vlc / "build-android-arm-linux-androideabi",
               vlc / "contrib" / "contrib-android-arm-linux-androideabi",
@@ -555,7 +585,6 @@ jobs:
                           "size_MiB": mb(size_of(p)),
                       })
 
-          # Find generated AAR.
           aar_files = list(aar_dir.glob("*.aar"))
 
           if not aar_files:
@@ -622,7 +651,6 @@ jobs:
           write_csv("object-file-sizes.csv", object_rows)
           write_csv("aar-native-library-sizes.csv", binary_rows)
 
-          # Summary report.
           lines = [
               "MY PLAYER ARMv7 MODULE SIZE AUDIT",
               "=================================",
@@ -679,7 +707,6 @@ jobs:
               encoding="utf-8"
           )
 
-          # Find and collect registered VLC module source.
           module_files = list(
               vlc.rglob("libvlcjni-modules.c")
           )
@@ -706,7 +733,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # 10. INSPECT ELF SECTIONS
+      # 11. INSPECT ELF SECTIONS
       # --------------------------------------------------
 
       - name: Inspect ELF sections
@@ -730,7 +757,7 @@ jobs:
           fi
 
       # --------------------------------------------------
-      # 11. UPLOAD AUDIT REPORTS
+      # 12. UPLOAD AUDIT REPORTS
       # --------------------------------------------------
 
       - name: Upload module size audit reports
@@ -745,7 +772,7 @@ jobs:
           retention-days: 30
 
       # --------------------------------------------------
-      # 12. UPLOAD GENERATED AAR
+      # 13. UPLOAD GENERATED AAR
       # --------------------------------------------------
 
       - name: Upload generated ARMv7 AAR
