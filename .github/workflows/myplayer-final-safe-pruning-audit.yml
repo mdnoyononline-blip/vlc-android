@@ -1,7 +1,7 @@
 name: MY Player - ARMv7 Final Safe Pruning Decision Audit
 
 on:
-push:
+  push:
     branches:
       - myplayer-source-pruning
   workflow_dispatch:
