@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - myplayer-source-pruning
-
   workflow_dispatch:
 
 permissions:
@@ -18,122 +17,145 @@ jobs:
   module-size-audit:
     name: Build and Audit VLC Module Sizes (ARMv7)
     runs-on: ubuntu-latest
-
     container:
       image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
       options: --user 0
-
     env:
       ANDROID_SDK: /sdk/android-sdk-linux
       ANDROID_HOME: /sdk/android-sdk-linux
       ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
-
       LIBVLC_ANDROID_VERSION: 3.7.8
       LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
     steps:
-
-      # --------------------------------------------------
-      # 1. CHECKOUT MY PLAYER SOURCE
-      # --------------------------------------------------
-
       - name: Checkout MY Player source
         uses: actions/checkout@v4
         with:
           ref: myplayer-source-pruning
           fetch-depth: 0
 
-      # --------------------------------------------------
-      # 2. CONFIGURE ENVIRONMENT
-      # --------------------------------------------------
-
       - name: Configure build environment
         shell: bash
         run: |
           set -euo pipefail
-
           git config --global user.email "myplayer-build@users.noreply.github.com"
           git config --global user.name "MY Player Build"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
           test -f "$ANDROID_NDK/ndk-build"
-
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
-
           echo "Android NDK: PASS"
           echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
           echo "LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
           echo "VLC Engine base: $VLC_TESTED_HASH"
 
-      # --------------------------------------------------
-      # 3. CHECKOUT OFFICIAL LIBVLCJNI
-      # --------------------------------------------------
-
       - name: Checkout official LibVLCJNI
         shell: bash
         run: |
           set -euo pipefail
-
-          git clone \
-            --single-branch \
-            --branch libvlcjni-3.x \
-            https://code.videolan.org/videolan/libvlcjni.git \
-            libvlcjni
-
+          git clone --single-branch --branch libvlcjni-3.x \
+            https://code.videolan.org/videolan/libvlcjni.git libvlcjni
           git -C libvlcjni checkout --detach "$LIBVLCJNI_TESTED_HASH"
-
           test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
-
           echo "Official LibVLCJNI source pin: PASS"
 
-      # --------------------------------------------------
-      # 4. EXPORT ANDROID.MK FOR LINKER AUDIT
-      # --------------------------------------------------
-
-      - name: Export Android.mk for Linker Map Audit
+      # Linker map is enabled only for the libvlc shared-library module.
+      - name: Add libvlc linker map flag and export Android.mk
         shell: bash
         run: |
           set -euo pipefail
-
           FILE="libvlcjni/libvlc/jni/Android.mk"
+          test -s "$FILE"
+          cp "$FILE" "$FILE.original"
 
-          if [ ! -s "$FILE" ]; then
-            echo "ERROR: Expected Android.mk not found."
-            echo "Searching LibVLCJNI source..."
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-            find libvlcjni -type f -name Android.mk -print
+          path = Path("libvlcjni/libvlc/jni/Android.mk")
+          lines = path.read_text().splitlines(keepends=True)
 
-            exit 1
-          fi
+          starts = [
+              i for i, line in enumerate(lines)
+              if re.match(r"^\s*LOCAL_MODULE\s*:=\s*libvlc\s*$", line)
+          ]
+          if len(starts) != 1:
+              raise SystemExit(
+                  f"ERROR: Expected one LOCAL_MODULE := libvlc block; found {len(starts)}"
+              )
 
-          cp "$FILE" "$GITHUB_WORKSPACE/Android.mk"
+          start = starts[0]
+          end = next(
+              (i for i in range(start + 1, len(lines))
+               if "include $(BUILD_SHARED_LIBRARY)" in lines[i]),
+              None
+          )
+          if end is None:
+              raise SystemExit("ERROR: Cannot find end of libvlc module block")
 
-          echo "Android.mk exported successfully."
-          echo "Source: $FILE"
-          echo "Size:"
-          wc -c "$GITHUB_WORKSPACE/Android.mk"
+          block = "".join(lines[start:end + 1])
+          flag = (
+              "LOCAL_LDFLAGS += "
+              "-Wl,-Map=$(VLC_BUILD_DIR)/ndk/libvlc-armv7-linker-map.txt\n"
+          )
+          if "libvlc-armv7-linker-map.txt" in block:
+              raise SystemExit("ERROR: Linker map flag already exists")
 
-      - name: Upload Android.mk
+          gc_lines = [
+              i for i in range(start, end)
+              if re.search(r"LOCAL_LDFLAGS\s*\+=.*--gc-sections", lines[i])
+          ]
+          if len(gc_lines) != 1:
+              raise SystemExit(
+                  f"ERROR: Expected one libvlc --gc-sections flag; found {len(gc_lines)}"
+              )
+
+          lines.insert(gc_lines[0] + 1, flag)
+          path.write_text("".join(lines))
+
+          updated = path.read_text()
+          if updated.count("libvlc-armv7-linker-map.txt") != 1:
+              raise SystemExit("ERROR: Linker map flag verification failed")
+
+          check = updated.splitlines()
+          map_line = next(
+              i for i, line in enumerate(check)
+              if "libvlc-armv7-linker-map.txt" in line
+          )
+          jni_start = next(
+              (i for i, line in enumerate(check)
+               if re.match(r"^\s*LOCAL_MODULE\s*:=\s*libvlcjni\s*$", line)),
+              len(check)
+          )
+          if map_line >= jni_start:
+              raise SystemExit("ERROR: Map flag is not inside libvlc module")
+
+          print("libvlc-only linker map flag: PASS")
+          PY
+
+          mkdir -p module-size-audit/linker-diagnostics
+          cp "$FILE" Android.mk
+          cp "$FILE.original" module-size-audit/linker-diagnostics/Android.mk.original
+          cp "$FILE" module-size-audit/linker-diagnostics/Android.mk.linker-map-enabled
+          grep -n -A2 -B2 'libvlc-armv7-linker-map.txt' "$FILE"
+
+      - name: Upload patched Android.mk
         uses: actions/upload-artifact@v4
         with:
-          name: MY-Player-Android-MK-Source
-          path: Android.mk
+          name: MY-Player-Android-MK-Linker-Map-Enabled
+          path: |
+            Android.mk
+            module-size-audit/linker-diagnostics/Android.mk.original
+            module-size-audit/linker-diagnostics/Android.mk.linker-map-enabled
           if-no-files-found: error
           retention-days: 30
-
-      # --------------------------------------------------
-      # 5. APPLY OPTICAL DISC PRUNING
-      # --------------------------------------------------
 
       - name: Apply optical disc pruning configuration
         shell: bash
         run: |
           set -euo pipefail
-
           FILE="libvlcjni/buildsystem/compile-libvlc.sh"
           test -f "$FILE"
-
           cp "$FILE" "$FILE.original"
 
           python3 - <<'PY'
@@ -145,150 +167,91 @@ jobs:
 
           def patch_multiline(name, remove_options, add_options):
               global source
-
               lines = source.splitlines(keepends=True)
               candidates = []
-
               for i, line in enumerate(lines):
                   if not re.match(
-                      r'^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"',
+                      r"^[ \t]*" + re.escape(name) + r"[ \t]*=[ \t]*\"",
                       line
                   ):
                       continue
-
                   rhs = line.split("=", 1)[1].strip()
-
-                  if not (
-                      rhs == '"'
-                      or (rhs.startswith('"') and rhs.endswith("\\"))
-                  ):
+                  if not (rhs == '"' or (rhs.startswith('"') and rhs.endswith("\\"))):
                       continue
-
                   closing = None
-
                   for j in range(i + 1, len(lines)):
                       if lines[j].strip() == '"':
                           closing = j
                           break
-
-                      if re.match(
-                          r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
-                          lines[j]
-                      ):
+                      if re.match(r"^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=", lines[j]):
                           break
-
                   if closing is not None:
                       candidates.append((i, closing))
 
               if len(candidates) != 1:
                   raise SystemExit(
-                      f"ERROR: {name}: expected one block, "
-                      f"found {len(candidates)}"
+                      f"ERROR: {name}: expected one block, found {len(candidates)}"
                   )
 
               start, end = candidates[0]
-              found = set()
-              kept = []
-
+              found, kept = set(), []
               for line in lines[start + 1:end]:
                   option = line.strip().rstrip("\\").strip()
-
                   if option in remove_options:
                       found.add(option)
                   else:
                       kept.append(line)
 
               missing = remove_options - found
-
               if missing:
                   raise SystemExit(
                       f"ERROR: {name}: missing options {sorted(missing)}"
                   )
 
-              new_body = "".join(kept)
-
-              if new_body and not new_body.endswith("\n"):
-                  new_body += "\n"
-
+              body = "".join(kept)
+              if body and not body.endswith("\n"):
+                  body += "\n"
               for option in sorted(add_options):
-                  new_body += "    " + option + " \\\n"
-
-              lines[start + 1:end] = [new_body]
+                  body += "    " + option + " \\\n"
+              lines[start + 1:end] = [body]
               source = "".join(lines)
+              print(f"PATCHED: {name}; removed={sorted(found)}; added={sorted(add_options)}")
 
-              print(f"PATCHED: {name}")
-              print("Removed:", sorted(found))
-              print("Added:", sorted(add_options))
-
-          # Add optical-disc disable to Contrib bootstrap.
           lines = source.splitlines(keepends=True)
-
-          hits = [
-              i for i, line in enumerate(lines)
-              if "../bootstrap" in line
-          ]
-
+          hits = [i for i, line in enumerate(lines) if "../bootstrap" in line]
           if len(hits) != 1:
-              raise SystemExit(
-                  f"Expected one bootstrap call; found {len(hits)}"
-              )
-
+              raise SystemExit(f"Expected one bootstrap call; found {len(hits)}")
           hit = hits[0]
           context = "".join(lines[max(0, hit - 3):hit + 3])
-
           if "VLC_CONTRIB_ARGS" not in context:
-              raise SystemExit(
-                  "Bootstrap does not use VLC_CONTRIB_ARGS"
-              )
-
+              raise SystemExit("Bootstrap does not use VLC_CONTRIB_ARGS")
           call_start = None
-
           for i in range(hit, max(-1, hit - 8), -1):
               if "(cd " in lines[i]:
                   call_start = i
                   break
-
           if call_start is None:
               raise SystemExit("Cannot locate bootstrap subshell")
-
           if "--disable-disc" in source:
               raise SystemExit("--disable-disc already exists")
-
-          indent = re.match(r'[ \t]*', lines[call_start]).group(0)
-
+          indent = re.match(r"[ \t]*", lines[call_start]).group(0)
           lines.insert(
               call_start,
-              indent +
-              'VLC_CONTRIB_ARGS="${VLC_CONTRIB_ARGS:-} --disable-disc"\n'
+              indent + 'VLC_CONTRIB_ARGS="${VLC_CONTRIB_ARGS:-} --disable-disc"\n'
           )
-
           source = "".join(lines)
 
-          print("Added Contrib option: --disable-disc")
-
-          # Main VLC configure options.
           patch_multiline(
               "VLC_CONFIGURE_ARGS",
               {"--enable-bluray"},
-              {
-                  "--disable-dvdread",
-                  "--disable-dvdnav",
-                  "--disable-bluray",
-              },
+              {"--disable-dvdread", "--disable-dvdnav", "--disable-bluray"},
           )
 
-          # Remove separate GPL DVD-read enable.
           old = "--enable-live555 --enable-dvdread"
-          new = "--enable-live555"
-
           if source.count(old) != 1:
-              raise SystemExit(
-                  "GPL DVD-read override count is not one"
-              )
+              raise SystemExit("GPL DVD-read override count is not one")
+          source = source.replace(old, "--enable-live555", 1)
 
-          source = source.replace(old, new, 1)
-
-          # Disc module blacklist.
           patch_multiline(
               "VLC_MODULE_BLACKLIST",
               set(),
@@ -296,7 +259,6 @@ jobs:
           )
 
           path.write_text(source)
-
           print("Optical disc pruning configuration: PASS")
           PY
 
@@ -304,40 +266,28 @@ jobs:
           grep -Fq -- '--disable-dvdread' "$FILE"
           grep -Fq -- '--disable-dvdnav' "$FILE"
           grep -Fq -- '--disable-bluray' "$FILE"
-
           if grep -nE -- 'enable-(dvdread|dvdnav|bluray)' "$FILE"; then
             echo "ERROR: Optical disc enable option remains"
             exit 1
           fi
-
           echo "Optical disc configuration verification: PASS"
-
-      # --------------------------------------------------
-      # 6. ADD GRADLE HTTP 429 RETRY
-      # --------------------------------------------------
 
       - name: Add Gradle Maven Central rate-limit retry
         shell: bash
         run: |
           set -euo pipefail
-
           FILE="buildsystem/compile.sh"
           test -f "$FILE"
 
           python3 - <<'PY'
           from pathlib import Path
-
           path = Path("buildsystem/compile.sh")
           source = path.read_text()
-
           old = '    gradle wrapper ${gradle_prop} || fail "gradle: wrapper failed"'
-
           new = r'''    GRADLE_WRAPPER_ATTEMPT=1
           GRADLE_WRAPPER_MAX_ATTEMPTS=5
-
           while :; do
               GRADLE_WRAPPER_LOG="$(mktemp)"
-
               if gradle wrapper ${gradle_prop} > "$GRADLE_WRAPPER_LOG" 2>&1; then
                   cat "$GRADLE_WRAPPER_LOG"
                   rm -f "$GRADLE_WRAPPER_LOG"
@@ -345,25 +295,17 @@ jobs:
               else
                   GRADLE_WRAPPER_STATUS=$?
                   cat "$GRADLE_WRAPPER_LOG"
-
-                  if grep -Eqi \
-                      'status code 429|HTTP[ /]429|Too Many Requests' \
-                      "$GRADLE_WRAPPER_LOG"; then
-
+                  if grep -Eqi 'status code 429|HTTP[ /]429|Too Many Requests' "$GRADLE_WRAPPER_LOG"; then
                       if [ "$GRADLE_WRAPPER_ATTEMPT" -ge "$GRADLE_WRAPPER_MAX_ATTEMPTS" ]; then
                           rm -f "$GRADLE_WRAPPER_LOG"
                           fail "Gradle wrapper failed after 5 Maven HTTP 429 retries"
                       fi
-
                       WAIT_SECONDS=$((GRADLE_WRAPPER_ATTEMPT * 20))
-
                       diagnostic "Maven Central HTTP 429."
                       diagnostic "Retry $GRADLE_WRAPPER_ATTEMPT/$GRADLE_WRAPPER_MAX_ATTEMPTS"
                       diagnostic "Waiting ${WAIT_SECONDS} seconds..."
-
                       rm -f "$GRADLE_WRAPPER_LOG"
                       sleep "$WAIT_SECONDS"
-
                       GRADLE_WRAPPER_ATTEMPT=$((GRADLE_WRAPPER_ATTEMPT + 1))
                   else
                       rm -f "$GRADLE_WRAPPER_LOG"
@@ -371,244 +313,185 @@ jobs:
                   fi
               fi
           done'''
-
-          count = source.count(old)
-
-          if count != 1:
+          if source.count(old) != 1:
               raise SystemExit(
-                  f"ERROR: Expected exactly one Gradle wrapper command; found {count}"
+                  f"ERROR: Expected exactly one Gradle wrapper command; found {source.count(old)}"
               )
-
           path.write_text(source.replace(old, new, 1))
-
           print("Gradle HTTP 429 retry patch: PASS")
-          print("Maximum attempts: 5")
           PY
-
           grep -Fq 'GRADLE_WRAPPER_MAX_ATTEMPTS=5' "$FILE"
-
-          echo "Gradle retry configuration verified."
-
-      # --------------------------------------------------
-      # 7. BUILD ARMV7 LIBVLC AND AAR
-      # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC
         shell: bash
         run: |
           set -euo pipefail
-
           chmod +x buildsystem/compile.sh
-
           sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-module-audit-build.log
 
-      # --------------------------------------------------
-      # 8. INSPECT GENERATED VLC LINKER RULES
-      # --------------------------------------------------
+      # This step must succeed: the map is the purpose of this audit run.
+      - name: Collect and verify libvlc ARMv7 linker map
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$PWD/module-size-audit/linker-diagnostics"
+          mkdir -p "$OUT"
+          find "$PWD/libvlcjni/vlc" -type f \
+            -name 'libvlc-armv7-linker-map.txt' -print \
+            | tee "$OUT/linker-map-search-results.txt"
+
+          MAPS="$(find "$PWD/libvlcjni/vlc" -type f \
+            -name 'libvlc-armv7-linker-map.txt' -print)"
+          COUNT="$(printf '%s\n' "$MAPS" | sed '/^$/d' | wc -l | tr -d ' ')"
+          if [ "$COUNT" -ne 1 ]; then
+            echo "ERROR: Expected exactly one linker map; found $COUNT"
+            exit 1
+          fi
+
+          MAP_SOURCE="$(printf '%s\n' "$MAPS" | sed -n '1p')"
+          test -s "$MAP_SOURCE"
+          cp "$MAP_SOURCE" "$OUT/libvlc-armv7-linker-map.txt"
+          echo "Linker map source: $MAP_SOURCE"
+          wc -c "$OUT/libvlc-armv7-linker-map.txt"
+          sed -n '1,35p' "$OUT/libvlc-armv7-linker-map.txt"
+          if ! grep -Eq 'Archive member included|\.o([[:space:]]|$)|LOAD ' \
+            "$OUT/libvlc-armv7-linker-map.txt"; then
+            echo "ERROR: Linker map does not look like a GNU/LLD map"
+            exit 1
+          fi
+          echo "libvlc ARMv7 linker map: PASS"
 
       - name: Inspect generated LibVLC linker configuration
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-
           VLC_DIR="$PWD/libvlcjni/vlc"
           OUT="$PWD/module-size-audit/linker-diagnostics"
-
           mkdir -p "$OUT"
-
           {
             echo "MY PLAYER - VLC LINKER DIAGNOSTICS"
             echo "=================================="
-            echo ""
-            echo "VLC source directory:"
-            echo "$VLC_DIR"
-            echo ""
-            echo "Build directories:"
+            echo "VLC source directory: $VLC_DIR"
             find "$VLC_DIR" -maxdepth 2 -type d \
-              \( -name '*android*' -o -name '*arm*' \) \
-              -print 2>/dev/null || true
+              \( -name '*android*' -o -name '*arm*' \) -print 2>/dev/null || true
           } | tee "$OUT/linker-inspection.txt"
 
           find "$VLC_DIR" -type f \
-            \( -name Makefile \
-               -o -name libtool \
-               -o -name libvlc.la \
-               -o -name libvlc.so \) \
-            -print \
-            > "$OUT/generated-build-files.txt" || true
+            \( -name Makefile -o -name libtool -o -name libvlc.la -o -name libvlc.so \) \
+            -print > "$OUT/generated-build-files.txt" || true
 
-          echo "=== GENERATED LIBVLC LINK RULES ===" \
-            | tee "$OUT/libvlc-link-rules.txt"
-
+          echo "=== GENERATED LIBVLC LINK RULES ===" > "$OUT/libvlc-link-rules.txt"
           while IFS= read -r file; do
             case "$file" in
               */lib/Makefile|*/lib/Makefile.in|*/lib/Makefile.am)
-                echo "" >> "$OUT/libvlc-link-rules.txt"
-                echo "FILE: $file" >> "$OUT/libvlc-link-rules.txt"
-
-                grep -nE \
-                  'libvlc(_la)?_LDFLAGS|libvlc_la_LIBADD|libvlc_la_DEPENDENCIES|libvlc\.la:|libvlc\.so|LINK[[:space:]]*=' \
-                  "$file" \
-                  >> "$OUT/libvlc-link-rules.txt" || true
+                {
+                  echo ""
+                  echo "FILE: $file"
+                  grep -nE \
+                    'libvlc(_la)?_LDFLAGS|libvlc_la_LIBADD|libvlc_la_DEPENDENCIES|libvlc\.la:|libvlc\.so|LINK[[:space:]]*=' \
+                    "$file" || true
+                } >> "$OUT/libvlc-link-rules.txt"
                 ;;
             esac
-          done < <(
-            find "$VLC_DIR" -type f \
-              \( -name Makefile \
-                 -o -name Makefile.in \
-                 -o -name Makefile.am \) \
-              -print 2>/dev/null
-          )
+          done < <(find "$VLC_DIR" -type f \
+            \( -name Makefile -o -name Makefile.in -o -name Makefile.am \) \
+            -print 2>/dev/null)
 
-          echo "=== LIBTOOL CONFIGURATION ===" \
-            | tee "$OUT/libtool-config-index.txt"
-
+          echo "=== LIBTOOL CONFIGURATION ===" > "$OUT/libtool-config-index.txt"
           while IFS= read -r file; do
-            echo "LIBTOOL: $file" \
-              >> "$OUT/libtool-config-index.txt"
-
+            echo "LIBTOOL: $file" >> "$OUT/libtool-config-index.txt"
             "$file" --config \
               > "$OUT/libtool-config-$(basename "$(dirname "$file")").txt" \
               2>> "$OUT/libtool-config-errors.txt" || true
-          done < <(
-            find "$VLC_DIR" -type f -name libtool -perm -u+x \
-              -print 2>/dev/null
-          )
+          done < <(find "$VLC_DIR" -type f -name libtool -perm -u+x -print 2>/dev/null)
 
           if [ -f armv7-module-audit-build.log ]; then
             grep -nEi \
               'libvlc\.la|libvlc\.so|libtool.*--mode=link|--mode=link.*libvlc| -Wl,| -shared ' \
-              armv7-module-audit-build.log \
-              | tail -300 \
+              armv7-module-audit-build.log | tail -300 \
               > "$OUT/build-log-linker-commands.txt" || true
           fi
-
-          find "$VLC_DIR" -type f \
-            -name 'libvlcjni-modules.c' \
-            -print \
+          find "$VLC_DIR" -type f -name 'libvlcjni-modules.c' -print \
             > "$OUT/module-registration-files.txt" || true
-
-          echo ""
           echo "Generated linker diagnostics collected."
-          echo "No linker map has been injected at this stage."
-
-      # --------------------------------------------------
-      # 9. VERIFY VLC ENGINE BASE COMMIT
-      # --------------------------------------------------
 
       - name: Verify VLC Engine source ancestry
         shell: bash
         run: |
           set -euo pipefail
-
           VLC_REPO="libvlcjni/vlc"
-
           test -d "$VLC_REPO/.git"
-
-          git -C "$VLC_REPO" cat-file -e \
-            "$VLC_TESTED_HASH^{commit}"
-
-          git -C "$VLC_REPO" merge-base \
-            --is-ancestor "$VLC_TESTED_HASH" HEAD
-
+          git -C "$VLC_REPO" cat-file -e "$VLC_TESTED_HASH^{commit}"
+          git -C "$VLC_REPO" merge-base --is-ancestor "$VLC_TESTED_HASH" HEAD
           echo "VLC Engine base commit: PASS"
           echo "Expected base: $VLC_TESTED_HASH"
           echo "Actual VLC Engine HEAD:"
           git -C "$VLC_REPO" log -1 --format='%H %s'
 
-      # --------------------------------------------------
-      # 10. GENERATE MODULE SIZE REPORTS
-      # --------------------------------------------------
-
       - name: Generate module and binary size reports
+        if: success()
         shell: bash
         run: |
           set -euo pipefail
-
           mkdir -p module-size-audit
-
           export AUDIT_DIR="$PWD/module-size-audit"
           export VLC_DIR="$PWD/libvlcjni/vlc"
           export AAR_DIR="$PWD/libvlcjni/libvlc/build/outputs/aar"
 
           python3 - <<'PY'
-          import os
-          import csv
-          import subprocess
+          import os, csv, subprocess
           from pathlib import Path
 
           audit = Path(os.environ["AUDIT_DIR"])
           vlc = Path(os.environ["VLC_DIR"])
           aar_dir = Path(os.environ["AAR_DIR"])
+          archives, objects, binaries = [], [], []
 
-          archive_rows = []
-          object_rows = []
-          binary_rows = []
-
-          def size_of(path):
+          def size_of(p):
               try:
-                  return path.stat().st_size
+                  return p.stat().st_size
               except OSError:
                   return 0
 
           def mb(n):
               return round(n / (1024 * 1024), 4)
 
-          search_roots = [
+          roots = [
               vlc / "build-android-arm-linux-androideabi",
               vlc / "contrib" / "contrib-android-arm-linux-androideabi",
           ]
-
-          for root in search_roots:
+          for root in roots:
               if not root.exists():
                   continue
-
               for p in root.rglob("*"):
                   if not p.is_file():
                       continue
-
-                  rel = str(p.relative_to(vlc))
-
+                  row = {
+                      "file": str(p.relative_to(vlc)),
+                      "size_bytes": size_of(p),
+                      "size_MiB": mb(size_of(p)),
+                  }
                   if p.suffix == ".a":
-                      archive_rows.append({
-                          "file": rel,
-                          "size_bytes": size_of(p),
-                          "size_MiB": mb(size_of(p)),
-                      })
-
+                      archives.append(row)
                   elif p.suffix == ".o":
-                      object_rows.append({
-                          "file": rel,
-                          "size_bytes": size_of(p),
-                          "size_MiB": mb(size_of(p)),
-                      })
+                      objects.append(row)
 
           aar_files = list(aar_dir.glob("*.aar"))
-
           if not aar_files:
               raise SystemExit("ERROR: No AAR was generated")
-
           aar = max(aar_files, key=size_of)
-
           extract = audit / "aar-extracted"
           extract.mkdir(exist_ok=True)
+          subprocess.run(["unzip", "-q", "-o", str(aar), "-d", str(extract)], check=True)
 
-          subprocess.run(
-              ["unzip", "-q", "-o", str(aar), "-d", str(extract)],
-              check=True
-          )
-
-          native_dir = extract / "jni" / "armeabi-v7a"
-
-          if not native_dir.exists():
-              raise SystemExit(
-                  "ERROR: ARMv7 native directory missing"
-              )
-
-          for p in sorted(native_dir.glob("*.so")):
-              binary_rows.append({
+          native = extract / "jni" / "armeabi-v7a"
+          if not native.exists():
+              raise SystemExit("ERROR: ARMv7 native directory missing")
+          for p in sorted(native.glob("*.so")):
+              binaries.append({
                   "file": p.name,
                   "size_bytes": size_of(p),
                   "size_MiB": mb(size_of(p)),
@@ -616,40 +499,18 @@ jobs:
 
           def write_csv(filename, rows):
               if not rows:
-                  (audit / filename).write_text(
-                      "No files found\n",
-                      encoding="utf-8"
-                  )
+                  (audit / filename).write_text("No files found\n", encoding="utf-8")
                   return
-
-              with (audit / filename).open(
-                  "w", newline="", encoding="utf-8"
-              ) as f:
-                  writer = csv.DictWriter(
-                      f,
-                      fieldnames=list(rows[0].keys())
-                  )
+              with (audit / filename).open("w", newline="", encoding="utf-8") as f:
+                  writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
                   writer.writeheader()
                   writer.writerows(rows)
 
-          archive_rows.sort(
-              key=lambda x: x["size_bytes"],
-              reverse=True
-          )
-
-          object_rows.sort(
-              key=lambda x: x["size_bytes"],
-              reverse=True
-          )
-
-          binary_rows.sort(
-              key=lambda x: x["size_bytes"],
-              reverse=True
-          )
-
-          write_csv("static-archive-sizes.csv", archive_rows)
-          write_csv("object-file-sizes.csv", object_rows)
-          write_csv("aar-native-library-sizes.csv", binary_rows)
+          for rows in (archives, objects, binaries):
+              rows.sort(key=lambda x: x["size_bytes"], reverse=True)
+          write_csv("static-archive-sizes.csv", archives)
+          write_csv("object-file-sizes.csv", objects)
+          write_csv("aar-native-library-sizes.csv", binaries)
 
           lines = [
               "MY PLAYER ARMv7 MODULE SIZE AUDIT",
@@ -661,106 +522,58 @@ jobs:
               "NATIVE LIBRARY SIZES",
               "--------------------",
           ]
-
-          for row in binary_rows:
-              lines.append(
-                  f'{row["file"]}: {row["size_MiB"]} MiB'
-              )
-
+          for row in binaries:
+              lines.append(f'{row["file"]}: {row["size_MiB"]} MiB')
+          lines += ["", "LARGEST STATIC ARCHIVES", "-----------------------"]
+          for row in archives[:100]:
+              lines.append(f'{row["size_MiB"]:>10} MiB  {row["file"]}')
+          lines += ["", "LARGEST OBJECT FILES", "--------------------"]
+          for row in objects[:150]:
+              lines.append(f'{row["size_MiB"]:>10} MiB  {row["file"]}')
           lines += [
               "",
-              "LARGEST STATIC ARCHIVES",
-              "-----------------------",
+              "LINKER MAP",
+              "----------",
+              "linker-diagnostics/libvlc-armv7-linker-map.txt",
+              "Archive/object input sizes are not exact final linked contributions.",
+              "Use the linker map to inspect included archive members and link layout.",
           ]
-
-          for row in archive_rows[:100]:
-              lines.append(
-                  f'{row["size_MiB"]:>10} MiB  {row["file"]}'
-              )
-
-          lines += [
-              "",
-              "LARGEST OBJECT FILES",
-              "--------------------",
-          ]
-
-          for row in object_rows[:150]:
-              lines.append(
-                  f'{row["size_MiB"]:>10} MiB  {row["file"]}'
-              )
-
-          lines += [
-              "",
-              "IMPORTANT LIMITATION",
-              "--------------------",
-              "Archive and object sizes are input-file sizes.",
-              "They are not exact final linked contributions.",
-              "Static archives may contain unused members.",
-              "Linker garbage collection affects final binary size.",
-              "Linker diagnostics are collected separately.",
-              "A linker map is not generated by this workflow yet.",
-              "Exact linked-member size attribution is therefore not available yet.",
-          ]
-
           (audit / "module-size-summary.txt").write_text(
-              "\n".join(lines) + "\n",
-              encoding="utf-8"
+              "\n".join(lines) + "\n", encoding="utf-8"
           )
 
-          module_files = list(
-              vlc.rglob("libvlcjni-modules.c")
-          )
-
+          module_files = list(vlc.rglob("libvlcjni-modules.c"))
           if module_files:
-              with (audit / "registered-modules.txt").open(
-                  "w", encoding="utf-8"
-              ) as out:
-                  for module_file in module_files:
-                      out.write(
-                          f"\n===== {module_file} =====\n"
-                      )
-                      out.write(
-                          module_file.read_text(errors="replace")
-                      )
+              with (audit / "registered-modules.txt").open("w", encoding="utf-8") as out:
+                  for f in module_files:
+                      out.write(f"\n===== {f} =====\n")
+                      out.write(f.read_text(errors="replace"))
 
           print("\n".join(lines))
-          print("")
-          print("Archive files found:", len(archive_rows))
-          print("Object files found:", len(object_rows))
-          print("Native libraries found:", len(binary_rows))
+          print("Archive files found:", len(archives))
+          print("Object files found:", len(objects))
+          print("Native libraries found:", len(binaries))
           print("Module registration files:", len(module_files))
           print("Audit report generation: PASS")
           PY
 
-      # --------------------------------------------------
-      # 11. INSPECT ELF SECTIONS
-      # --------------------------------------------------
-
       - name: Inspect ELF sections
+        if: success()
         shell: bash
         run: |
           set -euo pipefail
-
           LIB="module-size-audit/aar-extracted/jni/armeabi-v7a/libvlc.so"
-
           test -s "$LIB"
-
           NDK_BIN="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           LLVM_SIZE="$NDK_BIN/llvm-size"
-
           if [ -x "$LLVM_SIZE" ]; then
-            "$LLVM_SIZE" -A "$LIB" \
-              | tee module-size-audit/libvlc-elf-sections.txt
+            "$LLVM_SIZE" -A "$LIB" | tee module-size-audit/libvlc-elf-sections.txt
           else
             echo "llvm-size not found in expected NDK path" \
               | tee module-size-audit/libvlc-elf-sections.txt
           fi
 
-      # --------------------------------------------------
-      # 12. UPLOAD AUDIT REPORTS
-      # --------------------------------------------------
-
-      - name: Upload module size audit reports
+      - name: Upload module size and linker map audit reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -770,10 +583,6 @@ jobs:
             armv7-module-audit-build.log
           if-no-files-found: warn
           retention-days: 30
-
-      # --------------------------------------------------
-      # 13. UPLOAD GENERATED AAR
-      # --------------------------------------------------
 
       - name: Upload generated ARMv7 AAR
         if: success()
