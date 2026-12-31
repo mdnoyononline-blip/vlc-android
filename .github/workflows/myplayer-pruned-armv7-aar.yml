@@ -30,7 +30,6 @@ jobs:
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
     steps:
-
       # --------------------------------------------------
       # CHECKOUT
       # --------------------------------------------------
@@ -71,7 +70,6 @@ jobs:
           git -C libvlcjni checkout --detach "$LIBVLCJNI_TESTED_HASH"
 
           ACTUAL="$(git -C libvlcjni rev-parse HEAD)"
-
           test "$ACTUAL" = "$LIBVLCJNI_TESTED_HASH"
 
           echo "Official LibVLCJNI pin: PASS"
@@ -92,10 +90,6 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni/vlc"
 
-          echo "Git safe-directory configuration: PASS"
-
-          git -C "$GITHUB_WORKSPACE/libvlcjni" rev-parse --short HEAD
-
           cd libvlcjni
 
           chmod +x buildsystem/get-vlc.sh
@@ -110,13 +104,10 @@ jobs:
           test -s "$VLC/contrib/src/ffmpeg/rules.mak"
 
           ACTUAL="$(git -C "$VLC" rev-parse HEAD)"
-
           echo "Actual VLC HEAD: $ACTUAL"
 
           git -C "$VLC" cat-file -e "$VLC_TESTED_HASH^{commit}"
-
-          git -C "$VLC" merge-base \
-            --is-ancestor "$VLC_TESTED_HASH" HEAD
+          git -C "$VLC" merge-base --is-ancestor "$VLC_TESTED_HASH" HEAD
 
           echo "VLC source ancestry: PASS"
 
@@ -150,13 +141,8 @@ jobs:
           from pathlib import Path
           import re
 
-          script = Path(
-              "libvlcjni/buildsystem/compile-libvlc.sh"
-          )
-
-          rules = Path(
-              "libvlcjni/vlc/contrib/src/ffmpeg/rules.mak"
-          )
+          script = Path("libvlcjni/buildsystem/compile-libvlc.sh")
+          rules = Path("libvlcjni/vlc/contrib/src/ffmpeg/rules.mak")
 
           source = script.read_text()
 
@@ -206,10 +192,9 @@ jobs:
                       cleaned.append(f"    {option} \\\n")
 
               lines[start + 1:end] = cleaned
-
               return "".join(lines)
 
-          # 1. Contrib pruning.
+          # Contrib pruning.
           source = edit_multiline_block(
               source,
               "VLC_CONTRIB_ARGS",
@@ -226,7 +211,7 @@ jobs:
               ]
           )
 
-          # 2. VLC configure pruning.
+          # VLC configure pruning.
           source = edit_multiline_block(
               source,
               "VLC_CONFIGURE_ARGS",
@@ -246,18 +231,14 @@ jobs:
               ]
           )
 
-          # Preserve Live555, remove DVD override.
           source = source.replace(
               "--enable-live555 --enable-dvdread",
               "--enable-live555"
           )
 
-          source = source.replace(
-              "--enable-dvdread",
-              ""
-          )
+          source = source.replace("--enable-dvdread", "")
 
-          # 3. VLC module blacklist.
+          # VLC module blacklist.
           source = edit_multiline_block(
               source,
               "VLC_MODULE_BLACKLIST",
@@ -277,9 +258,8 @@ jobs:
 
           script.write_text(source)
 
-          # 4. FFmpeg decoder pruning.
+          # FFmpeg decoder pruning.
           old_rules = rules.read_text()
-
           marker = "MYPLAYER_FINAL_DECODER_PRUNING"
 
           if marker in old_rules:
@@ -315,30 +295,21 @@ jobs:
           )
 
           for decoder in decoders:
-              block += (
-                  f"    --disable-decoder={decoder} \\\n"
-              )
+              block += f"    --disable-decoder={decoder} \\\n"
 
           block += "\n"
+          rules.write_text(old_rules.rstrip() + "\n" + block)
 
-          rules.write_text(
-              old_rules.rstrip() + "\n" + block
-          )
-
-          # 5. Verify required preserved options.
           updated = script.read_text()
 
           if "--enable-live555" not in updated:
-              raise SystemExit(
-                  "ERROR: Live555 was removed"
-              )
+              raise SystemExit("ERROR: Live555 was removed")
 
           print("Contrib pruning configuration: PASS")
           print("VLC configure pruning: PASS")
           print("VLC module blacklist: PASS")
-          print("FFmpeg decoder pruning: PASS")
+          print("FFmpeg decoder options added: PASS")
           print("Live555 preservation: PASS")
-
           PY
 
           echo "===== FINAL CONFIGURATION ====="
@@ -358,7 +329,6 @@ jobs:
           set -euo pipefail
 
           chmod +x buildsystem/compile.sh
-
           export VLC_SRC_DIR="$GITHUB_WORKSPACE/libvlcjni/vlc"
 
           sh -x ./buildsystem/compile.sh -l -a arm \
@@ -377,7 +347,6 @@ jobs:
           MODULES="$VLC_BUILD/ndk/libvlcjni-modules.c"
 
           test -s "$MODULES"
-
           mkdir -p pruning-reports
 
           cp "$MODULES" pruning-reports/registered-modules.c
@@ -391,118 +360,114 @@ jobs:
           fi
 
           echo "Excluded VLC module registration: PASS"
-          echo "Chromecast Demux remains outside the blacklist."
 
       # --------------------------------------------------
-      # VERIFY FFMPEG DECODERS
+      # VERIFY FFMPEG DECODER CONFIGURATION
       # --------------------------------------------------
 
       - name: Verify FFmpeg decoder configuration
-        shell: bash
-        run: |
-          set -euo pipefail 
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          VLC="libvlcjni/vlc"
-          CONFIG="$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg/vlc_build/config.h" 
+          VLC="libvlcjni/vlc"
+          CONFIG="$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg/vlc_build/config.h"
 
-          mkdir -p pruning-reports/ffmpeg 
+          mkdir -p pruning-reports/ffmpeg
+          test -s "$CONFIG"
 
-          test -s "$CONFIG" 
+          cp "$CONFIG" pruning-reports/ffmpeg/config.h
 
-          cp "$CONFIG" pruning-reports/ffmpeg/config.h 
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import re 
+          config = Path(
+              "pruning-reports/ffmpeg/config.h"
+          ).read_text(errors="replace")
 
-          config = Path(
-              "pruning-reports/ffmpeg/config.h"
-          ).read_text(errors="replace") 
+          match = re.search(
+              r'^#define FFMPEG_CONFIGURATION "(.*)"$',
+              config,
+              re.MULTILINE
+          )
 
-          match = re.search(
-              r'^#define FFMPEG_CONFIGURATION "(.*)"$',
-              config,
-              re.MULTILINE
-          ) 
+          if not match:
+              raise SystemExit(
+                  "ERROR: FFMPEG_CONFIGURATION not found"
+              )
 
-          if not match:
-              raise SystemExit(
-                  "ERROR: FFMPEG_CONFIGURATION not found"
-              ) 
+          options = match.group(1)
 
-          options = match.group(1) 
+          decoders = [
+              "vc1",
+              "vc1image",
+              "wmv1",
+              "wmv2",
+              "wmv3",
+              "wmv3image",
+              "wmav1",
+              "wmav2",
+              "wmapro",
+              "wmalossless",
+              "wmavoice",
+              "mp2",
+              "mp2float",
+              "atrac1",
+              "atrac3",
+              "atrac3al",
+              "atrac3p",
+              "atrac3pal",
+              "atrac9",
+          ]
 
-          decoders = [
-              "vc1",
-              "vc1image",
-              "wmv1",
-              "wmv2",
-              "wmv3",
-              "wmv3image",
-              "wmav1",
-              "wmav2",
-              "wmapro",
-              "wmalossless",
-              "wmavoice",
-              "mp2",
-              "mp2float",
-              "atrac1",
-              "atrac3",
-              "atrac3al",
-              "atrac3p",
-              "atrac3pal",
-              "atrac9",
-          ] 
+          missing = []
 
-          missing = [] 
+          for decoder in decoders:
+              option = f"--disable-decoder={decoder}"
 
-          for decoder in decoders:
-              option = f"--disable-decoder={decoder}" 
+              if option not in options:
+                  missing.append(decoder)
 
-              if option not in options:
-                  missing.append(decoder) 
+          print("Target decoder disable options:")
 
-          print("Target decoder disable options:")
-          for decoder in decoders:
-              print(f"  {decoder}: ", end="")
-              if f"--disable-decoder={decoder}" in options:
-                  print("PASS")
-              else:
-                  print("MISSING") 
+          for decoder in decoders:
+              option = f"--disable-decoder={decoder}"
+              status = "PASS" if option in options else "MISSING"
+              print(f"  {decoder}: {status}")
 
-          if missing:
-              raise SystemExit(
-                  "ERROR: Missing decoder disable options: "
-                  + ", ".join(missing)
-              ) 
+          if missing:
+              raise SystemExit(
+                  "ERROR: Missing decoder disable options: "
+                  + ", ".join(missing)
+              )
 
-          # Ensure essential decoder families were not explicitly disabled.
-          protected = [
-              "h264",
-              "hevc",
-              "av1",
-              "vp9",
-              "aac",
-              "mp3",
-          ] 
+          protected = [
+              "h264",
+              "hevc",
+              "av1",
+              "vp9",
+              "aac",
+              "mp3",
+          ]
 
-          bad = [
-              name for name in protected
-              if f"--disable-decoder={name}" in options
-          ] 
+          bad = [
+              name for name in protected
+              if f"--disable-decoder={name}" in options
+          ]
 
-          if bad:
-              raise SystemExit(
-                  "ERROR: Required decoder disabled: "
-                  + ", ".join(bad)
-              ) 
+          if bad:
+              raise SystemExit(
+                  "ERROR: Required decoder disabled: "
+                  + ", ".join(bad)
+              )
 
-          print("All 19 target decoder options: PASS")
-          print("Protected decoder options: PASS")
-          print("FFmpeg configuration verification: PASS")
-          PY 
+          print("All 19 target decoder options: PASS")
+          print("Protected decoder options: PASS")
+          print("FFmpeg configuration argument verification: PASS")
+          PY
 
-          echo "FFmpeg decoder configuration: PASS"
+          echo "FFmpeg configuration argument verification: PASS"
 
       # --------------------------------------------------
       # VERIFY CONTRIBUTION LIBRARIES
@@ -514,7 +479,6 @@ jobs:
           set -euo pipefail
 
           LOG="armv7-pruned-build.log"
-
           test -s "$LOG"
 
           mkdir -p pruning-reports/contrib
@@ -554,7 +518,6 @@ jobs:
           test -n "$AAR"
 
           mkdir -p aar-check
-
           unzip -q "$AAR" -d aar-check
 
           test -s aar-check/jni/armeabi-v7a/libvlc.so
@@ -651,4 +614,3 @@ jobs:
             pruning-reports/
           if-no-files-found: warn
           retention-days: 30
-          
