@@ -65,6 +65,60 @@ jobs:
           test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
 
           echo "Official LibVLCJNI source pin: PASS"
+          
+      - name: Inspect exact VLC and FFmpeg pruning sources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC="libvlcjni/vlc"
+          COMPILE="libvlcjni/buildsystem/compile-libvlc.sh"
+          RULES="$VLC/contrib/src/ffmpeg/rules.mak"
+
+          test -s "$COMPILE"
+          test -s "$RULES"
+
+          mkdir -p source-inspection
+
+          cp "$COMPILE" source-inspection/compile-libvlc.sh
+          cp "$RULES" source-inspection/ffmpeg-rules.mak
+
+          {
+            echo "===== VLC CONFIGURE OPTIONS ====="
+            grep -n -C 3 -E \
+              'VLC_CONFIGURE_ARGS|VLC_MODULE_BLACKLIST|x264|lua|chromecast|bootstrap' \
+              "$COMPILE" || true
+
+            echo "===== FFMPEG RULES ====="
+            cat "$RULES"
+
+            echo "===== VLC MODULE SOURCES ====="
+            find "$VLC/modules" -maxdepth 4 -type f \
+              \( -iname '*chromecast*' -o \
+                 -iname '*x264*' -o \
+                 -iname '*lua*' \) \
+              -print
+
+            echo "===== LUA ASSETS ====="
+            find libvlcjni -type d -path '*/assets/lua*' -print
+
+            echo "===== FFMPEG DECODER REFERENCES ====="
+            grep -RniE \
+              'vc1|wmv1|wmv2|wmv3|wma|mp2|atrac' \
+              "$VLC/contrib/src/ffmpeg" \
+              "$VLC/modules/codec" 2>/dev/null || true
+
+          } | tee source-inspection/source-pruning-inspection.txt
+
+      - name: Upload source inspection report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MY-Player-Source-Pruning-Inspection
+          path: source-inspection/
+          if-no-files-found: error
+          retention-days: 14
+          
 
       - name: Patch optical disc build options
         shell: bash
