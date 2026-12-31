@@ -83,6 +83,14 @@ jobs:
 
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@example.invalid"
+                    # Allow Git access inside the root-owned build container.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni/vlc"
+
+          echo "Git safe-directory configuration: PASS"
+
+          git -C "$GITHUB_WORKSPACE/libvlcjni" rev-parse --short HEAD
 
           echo "Git committer identity: PASS"
 
