@@ -30,11 +30,6 @@ jobs:
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
     steps:
-
-      # --------------------------------------------------
-      # CHECKOUT
-      # --------------------------------------------------
-
       - name: Checkout MY Player source
         uses: actions/checkout@v4
         with:
@@ -45,15 +40,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           test -f "$ANDROID_NDK/ndk-build"
           test -f buildsystem/compile.sh
-
           echo "Build environment: PASS"
-
-      # --------------------------------------------------
-      # OFFICIAL LIBVLCJNI
-      # --------------------------------------------------
 
       - name: Checkout official LibVLCJNI
         shell: bash
@@ -73,10 +62,6 @@ jobs:
 
           echo "Official LibVLCJNI source: PASS"
 
-      # --------------------------------------------------
-      # VLC ENGINE
-      # --------------------------------------------------
-
       - name: Fetch VLC Engine
         shell: bash
         run: |
@@ -90,10 +75,8 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni/vlc"
 
           cd libvlcjni
-
           chmod +x buildsystem/get-vlc.sh
           ./buildsystem/get-vlc.sh
-
           cd "$GITHUB_WORKSPACE"
 
           VLC="libvlcjni/vlc"
@@ -110,10 +93,6 @@ jobs:
 
           echo "VLC Engine source ancestry: PASS"
 
-      # --------------------------------------------------
-      # SAVE ORIGINAL FILES
-      # --------------------------------------------------
-
       - name: Save original build configuration
         shell: bash
         run: |
@@ -126,10 +105,6 @@ jobs:
 
           cp libvlcjni/vlc/contrib/src/ffmpeg/rules.mak \
             pruning-reports/original/
-
-      # --------------------------------------------------
-      # APPLY FINAL PRUNING
-      # --------------------------------------------------
 
       - name: Apply MY Player pruning configuration
         shell: bash
@@ -193,7 +168,7 @@ jobs:
               lines[start + 1:end] = cleaned
               return "".join(lines)
 
-          # Contrib libraries.
+          # Contrib libraries
           source = edit_block(
               source,
               "VLC_CONTRIB_ARGS",
@@ -213,8 +188,7 @@ jobs:
               ]
           )
 
-          # VLC configure options.
-          # Do not use the unsupported --disable-disc option.
+          # VLC configure options
           source = edit_block(
               source,
               "VLC_CONFIGURE_ARGS",
@@ -226,6 +200,7 @@ jobs:
                   "--disable-lua",
               ],
               [
+                  "--enable-live555",
                   "--enable-bluray",
                   "--enable-dvdread",
                   "--enable-dvdnav",
@@ -233,27 +208,42 @@ jobs:
               ]
           )
 
-          source = source.replace(
-              "--enable-live555 --enable-dvdread",
-              "--enable-live555"
-          )
-
+          # Remove Live555 and optical disc enable flags
+          source = source.replace("--enable-live555", "")
           source = source.replace("--enable-dvdread", "")
           source = source.replace("--enable-dvdnav", "")
           source = source.replace("--enable-bluray", "")
 
-          # VLC module blacklist.
-          # Keep network modules and Chromecast Demux.
+          # VLC static module blacklist
           source = edit_block(
               source,
               "VLC_MODULE_BLACKLIST",
               [
-                  "access_(bd|cdda|dvd|vcd)",
+                  "access_(bd|cdda|dvd|vcd|udp|srt|realrtsp|smb|smb2|nfs)",
+                  "access_output_(udp|srt)",
                   "bluray",
                   "dvdread",
                   "dvdnav",
                   "cdda",
                   "vcd",
+
+                  # Network protocol removals
+                  "live555",
+                  "rtp",
+                  "rtpvideo",
+                  "dsm",
+                  "smb",
+                  "smb2",
+                  "nfs",
+                  "upnp",
+
+                  # 360 video and 3D audio
+                  "ball",
+                  "spatialaudio",
+                  "spatializer",
+                  "headphone_channel_mixer",
+
+                  # Previously approved removals
                   "x264(10b)?",
                   "x265",
                   "stream_out_chromecast",
@@ -268,7 +258,7 @@ jobs:
 
           script.write_text(source)
 
-          # FFmpeg decoder and encoder pruning.
+          # FFmpeg decoder, encoder, demuxer and protocol pruning
           old_rules = rules.read_text()
           marker = "MYPLAYER_FINAL_DECODER_ENCODER_PRUNING"
 
@@ -278,7 +268,6 @@ jobs:
               )
 
           decoders = [
-              # Previously requested removals.
               "vc1",
               "vc1image",
               "wmv1",
@@ -298,8 +287,6 @@ jobs:
               "atrac3p",
               "atrac3pal",
               "atrac9",
-
-              # New removals.
               "vp8",
               "vp9",
               "mp3",
@@ -325,6 +312,19 @@ jobs:
               "flv",
           ]
 
+          protocols = [
+              "rtsp",
+              "rtmp",
+              "rtmpe",
+              "rtmps",
+              "rtmpt",
+              "rtmpte",
+              "rtmpts",
+              "srt",
+              "udp",
+              "rtp",
+          ]
+
           block = (
               "\n# " + marker + "\n"
               "FFMPEGCONF += \\\n"
@@ -339,6 +339,9 @@ jobs:
           for name in demuxers:
               block += f"    --disable-demuxer={name} \\\n"
 
+          for name in protocols:
+              block += f"    --disable-protocol={name} \\\n"
+
           block += (
               "    --disable-libx264 \\\n"
               "    --disable-libx265 \n"
@@ -348,8 +351,8 @@ jobs:
 
           updated = script.read_text()
 
-          if "--enable-live555" not in updated:
-              raise SystemExit("ERROR: Live555 was removed")
+          if "--enable-live555" in updated:
+              raise SystemExit("ERROR: Live555 is still enabled")
 
           print("Contrib pruning configuration: PASS")
           print("VLC configure pruning: PASS")
@@ -357,14 +360,12 @@ jobs:
           print("FFmpeg decoder pruning: PASS")
           print("FFmpeg encoder pruning: PASS")
           print("FFmpeg demuxer pruning: PASS")
-          print("Live555 preservation: PASS")
+          print("Live555 removal configuration: PASS")
+          print("RTSP/RTMP/SRT/UDP/RTP removal configuration: PASS")
+          print("360 video / 3D audio module pruning configuration: PASS")
           PY
 
           echo "Pruning configuration applied."
-
-      # --------------------------------------------------
-      # BUILD ARMV7 AAR
-      # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -377,10 +378,6 @@ jobs:
 
           sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-final-build.log
-
-      # --------------------------------------------------
-      # REMOVE LUA ASSETS FROM AAR
-      # --------------------------------------------------
 
       - name: Remove Lua assets from final AAR
         shell: bash
@@ -408,15 +405,12 @@ jobs:
           aar = Path(sys.argv[1])
           temp = aar.with_suffix(".tmp.aar")
 
-          removed = []
-
           with zipfile.ZipFile(aar, "r") as source:
               with zipfile.ZipFile(temp, "w") as target:
                   for item in source.infolist():
                       name = item.filename.replace("\\", "/")
 
                       if name.startswith("assets/lua/"):
-                          removed.append(name)
                           continue
 
                       target.writestr(
@@ -424,18 +418,9 @@ jobs:
                           source.read(item.filename)
                       )
 
-          if not removed:
-              print("No Lua assets found in AAR.")
-          else:
-              print(f"Removed Lua assets: {len(removed)}")
-
           os.replace(temp, aar)
           print("AAR Lua asset cleanup complete.")
           PY
-
-      # --------------------------------------------------
-      # FINAL AAR CHECK
-      # --------------------------------------------------
 
       - name: Check final ARMv7 AAR
         shell: bash
@@ -470,10 +455,6 @@ jobs:
 
           echo "Final ARMv7 AAR integrity: PASS"
           ls -lh "$AAR"
-
-      # --------------------------------------------------
-      # BUILD REPORT
-      # --------------------------------------------------
 
       - name: Generate AAR size report
         if: always()
@@ -528,10 +509,6 @@ jobs:
           print(report)
           PY
 
-      # --------------------------------------------------
-      # UPLOAD AAR
-      # --------------------------------------------------
-
       - name: Upload final ARMv7 AAR
         if: success()
         uses: actions/upload-artifact@v4
@@ -540,10 +517,6 @@ jobs:
           path: libvlcjni/libvlc/build/outputs/aar/*.aar
           if-no-files-found: error
           retention-days: 30
-
-      # --------------------------------------------------
-      # UPLOAD BUILD LOGS
-      # --------------------------------------------------
 
       - name: Upload build report
         if: always()
