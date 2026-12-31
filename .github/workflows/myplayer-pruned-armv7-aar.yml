@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   armv7-build:
-    name: Build LibVLC 3.7.8 / VLC 3.0.25 ARMv7
+    name: Build LibVLC Android 3.7.8 / VLC Engine 3.0.25 ARMv7
     runs-on: ubuntu-latest
 
     container:
@@ -31,7 +31,7 @@ jobs:
           ref: myplayer-source-pruning
           fetch-depth: 0
 
-      - name: Configure Git identity and build environment
+      - name: Verify build environment
         shell: bash
         run: |
           set -euo pipefail
@@ -41,13 +41,13 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
           test -f "$ANDROID_NDK/ndk-build"
+          test -f buildsystem/compile.sh
           grep -Fq "$LIBVLCJNI_TESTED_HASH" buildsystem/compile.sh
 
-          echo "Git identity: PASS"
           echo "Android NDK: PASS"
-          echo "LibVLC Android: $LIBVLC_ANDROID_VERSION"
-          echo "LibVLCJNI: $LIBVLCJNI_TESTED_HASH"
-          echo "VLC Engine: $VLC_TESTED_HASH"
+          echo "LibVLC Android version target: $LIBVLC_ANDROID_VERSION"
+          echo "LibVLCJNI expected commit: $LIBVLCJNI_TESTED_HASH"
+          echo "VLC Engine expected base: $VLC_TESTED_HASH"
 
       - name: Checkout exact official LibVLCJNI source
         shell: bash
@@ -62,192 +62,115 @@ jobs:
 
           git -C libvlcjni checkout --detach "$LIBVLCJNI_TESTED_HASH"
 
-          test "$(git -C libvlcjni rev-parse HEAD)" = "$LIBVLCJNI_TESTED_HASH"
+          ACTUAL="$(git -C libvlcjni rev-parse HEAD)"
+          test "$ACTUAL" = "$LIBVLCJNI_TESTED_HASH"
 
           echo "Official LibVLCJNI source pin: PASS"
-          
-      - name: Inspect exact VLC and FFmpeg pruning sources
+
+      # গুরুত্বপূর্ণ: VLC সোর্স আগে আনতে হবে।
+      - name: Fetch VLC Engine source using official script
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd libvlcjni
+
+          test -x buildsystem/get-vlc.sh || chmod +x buildsystem/get-vlc.sh
+
+          ./buildsystem/get-vlc.sh
+
+          cd "$GITHUB_WORKSPACE"
+
+          VLC="libvlcjni/vlc"
+
+          test -d "$VLC/.git"
+          test -s "$VLC/contrib/src/ffmpeg/rules.mak"
+          test -s libvlcjni/buildsystem/compile-libvlc.sh
+
+          echo "VLC Engine source checkout: PASS"
+
+          ACTUAL="$(git -C "$VLC" rev-parse HEAD)"
+          echo "Actual VLC Engine HEAD: $ACTUAL"
+
+          git -C "$VLC" cat-file -e "$VLC_TESTED_HASH^{commit}"
+
+          if ! git -C "$VLC" merge-base --is-ancestor "$VLC_TESTED_HASH" HEAD; then
+            echo "ERROR: Expected VLC Engine base is not an ancestor."
+            exit 1
+          fi
+
+          echo "VLC Engine base ancestry: PASS"
+
+      - name: Inspect checked-out VLC pruning sources
         shell: bash
         run: |
           set -euo pipefail
 
           VLC="libvlcjni/vlc"
           COMPILE="libvlcjni/buildsystem/compile-libvlc.sh"
-          RULES="$VLC/contrib/src/ffmpeg/rules.mak"
-
-          test -s "$COMPILE"
-          test -s "$RULES"
 
           mkdir -p source-inspection
 
           cp "$COMPILE" source-inspection/compile-libvlc.sh
-          cp "$RULES" source-inspection/ffmpeg-rules.mak
+          cp "$VLC/contrib/src/ffmpeg/rules.mak" \
+            source-inspection/ffmpeg-rules.mak
 
           {
-            echo "===== VLC CONFIGURE OPTIONS ====="
+            echo "===== VLC CONFIGURE AND MODULE OPTIONS ====="
             grep -n -C 3 -E \
-              'VLC_CONFIGURE_ARGS|VLC_MODULE_BLACKLIST|x264|lua|chromecast|bootstrap' \
+              'VLC_CONFIGURE_ARGS|VLC_MODULE_BLACKLIST|VLC_CONTRIB_ARGS|enable-dvdread|enable-dvdnav|enable-bluray|bootstrap' \
               "$COMPILE" || true
 
+            echo
             echo "===== FFMPEG RULES ====="
-            cat "$RULES"
+            cat "$VLC/contrib/src/ffmpeg/rules.mak"
 
-            echo "===== VLC MODULE SOURCES ====="
+            echo
+            echo "===== DISC MODULE SOURCES ====="
             find "$VLC/modules" -maxdepth 4 -type f \
-              \( -iname '*chromecast*' -o \
-                 -iname '*x264*' -o \
-                 -iname '*lua*' \) \
-              -print
-
-            echo "===== LUA ASSETS ====="
-            find libvlcjni -type d -path '*/assets/lua*' -print
-
-            echo "===== FFMPEG DECODER REFERENCES ====="
-            grep -RniE \
-              'vc1|wmv1|wmv2|wmv3|wma|mp2|atrac' \
-              "$VLC/contrib/src/ffmpeg" \
-              "$VLC/modules/codec" 2>/dev/null || true
+              \( -iname '*dvd*' -o \
+                 -iname '*bluray*' -o \
+                 -iname '*cdda*' -o \
+                 -iname '*vcd*' \) -print
 
           } | tee source-inspection/source-pruning-inspection.txt
 
-      - name: Upload source inspection report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: MY-Player-Source-Pruning-Inspection
-          path: source-inspection/
-          if-no-files-found: error
-          retention-days: 14
-          
-
-      - name: Patch optical disc build options
+      - name: Patch optical disc support only
         shell: bash
         run: |
           set -euo pipefail
 
           FILE="libvlcjni/buildsystem/compile-libvlc.sh"
-          test -f "$FILE"
 
+          test -s "$FILE"
           cp "$FILE" "$FILE.original"
 
-          echo "===== ORIGINAL DISC OPTIONS ====="
-
-          grep -n -C 3 -E \
-            'VLC_CONTRIB_ARGS|VLC_CONFIGURE_ARGS|VLC_MODULE_BLACKLIST|enable-dvdread|enable-dvdnav|enable-bluray|../bootstrap' \
-            "$FILE" || true
-
-          python3 - <<'PY' | tee disc-pruning-patch-report.txt
+          python3 - <<'PY'
           from pathlib import Path
           import re
 
           path = Path("libvlcjni/buildsystem/compile-libvlc.sh")
           source = path.read_text()
 
-          def patch_multiline(name, remove_options, add_options):
-              global source
-
-              lines = source.splitlines(keepends=True)
-              candidates = []
-
-              for i, line in enumerate(lines):
-                  if not re.match(
-                      r'^[ \t]*' + re.escape(name) + r'[ \t]*=[ \t]*"',
-                      line
-                  ):
-                      continue
-
-                  rhs = line.split('=', 1)[1].strip()
-
-                  # Accept quote-only or quote-plus-continuation
-                  # multiline assignments, including: VAR=" \
-                  if not (
-                      rhs == '"'
-                      or (rhs.startswith('"') and rhs.endswith('\\'))
-                  ):
-                      continue
-
-                  closing = None
-
-                  for j in range(i + 1, len(lines)):
-                      if lines[j].strip() == '"':
-                          closing = j
-                          break
-
-                      if re.match(
-                          r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
-                          lines[j]
-                      ):
-                          break
-
-                  if closing is not None:
-                      candidates.append((i, closing))
-
-              if len(candidates) != 1:
-                  raise SystemExit(
-                      f"ERROR: {name}: expected one multiline block, "
-                      f"found {len(candidates)}"
-                  )
-
-              start, end = candidates[0]
-
-              found = set()
-              kept = []
-
-              for line in lines[start + 1:end]:
-                  option = line.strip().rstrip("\\").strip()
-
-                  if option in remove_options:
-                      found.add(option)
-                  else:
-                      kept.append(line)
-
-              missing = remove_options - found
-
-              if missing:
-                  raise SystemExit(
-                      f"ERROR: {name}: expected options missing: "
-                      f"{sorted(missing)}"
-                  )
-
-              new_body = "".join(kept)
-
-              if new_body and not new_body.endswith("\n"):
-                  new_body += "\n"
-
-              for option in sorted(add_options):
-                  new_body += "    " + option + " \\\n"
-
-              lines[start + 1:end] = [new_body]
-              source = "".join(lines)
-
-              print(f"PATCHED: {name}")
-              print("Removed:", sorted(found))
-              print("Added:", sorted(add_options))
-
-          # 1. Add optical-disc disable to Contrib bootstrap.
+          # Locate the contrib bootstrap call.
           lines = source.splitlines(keepends=True)
 
-          bootstrap_hits = [
+          hits = [
               i for i, line in enumerate(lines)
               if "../bootstrap" in line
           ]
 
-          if len(bootstrap_hits) != 1:
+          if len(hits) != 1:
               raise SystemExit(
-                  "ERROR: Expected one Contrib bootstrap call; "
-                  f"found {len(bootstrap_hits)}"
+                  f"Expected exactly one contrib bootstrap call; found {len(hits)}"
               )
 
-          hit = bootstrap_hits[0]
+          hit = hits[0]
+          context = "".join(lines[max(0, hit - 3):hit + 3])
 
-          bootstrap_context = "".join(
-              lines[max(0, hit - 3):min(len(lines), hit + 3)]
-          )
-
-          if "VLC_CONTRIB_ARGS" not in bootstrap_context:
+          if "VLC_CONTRIB_ARGS" not in context:
               raise SystemExit(
-                  "ERROR: Bootstrap call does not use "
-                  "VLC_CONTRIB_ARGS."
+                  "Bootstrap call does not use VLC_CONTRIB_ARGS; refusing unsafe patch."
               )
 
           call_start = None
@@ -258,19 +181,12 @@ jobs:
                   break
 
           if call_start is None:
-              raise SystemExit(
-                  "ERROR: Could not locate Contrib bootstrap subshell."
-              )
+              raise SystemExit("Could not locate bootstrap subshell.")
 
           if "--disable-disc" in source:
-              raise SystemExit(
-                  "ERROR: --disable-disc already exists; "
-                  "refusing duplicate patch."
-              )
+              raise SystemExit("--disable-disc already exists; refusing duplicate patch.")
 
-          indent = re.match(
-              r'[ \t]*', lines[call_start]
-          ).group(0)
+          indent = re.match(r"[ \t]*", lines[call_start]).group(0)
 
           lines.insert(
               call_start,
@@ -280,52 +196,129 @@ jobs:
 
           source = "".join(lines)
 
-          print("PATCHED: VLC_CONTRIB_ARGS")
-          print("Added: --disable-disc")
+          # Remove Blu-ray enable option and add explicit disc disables.
+          lines = source.splitlines(keepends=True)
+          candidates = []
 
-          # 2. Patch the main VLC configure block.
-          patch_multiline(
-              "VLC_CONFIGURE_ARGS",
-              {
-                  "--enable-bluray",
-              },
-              {
-                  "--disable-dvdread",
-                  "--disable-dvdnav",
-                  "--disable-bluray",
-              },
-          )
+          for i, line in enumerate(lines):
+              if not re.match(
+                  r'^[ \t]*VLC_CONFIGURE_ARGS[ \t]*=[ \t]*"',
+                  line
+              ):
+                  continue
 
-          # 3. Remove separate GPL DVD-read enable.
-          old = '--enable-live555 --enable-dvdread'
-          new = '--enable-live555'
+              closing = None
 
-          count = source.count(old)
+              for j in range(i + 1, len(lines)):
+                  if lines[j].strip() == '"':
+                      closing = j
+                      break
 
-          if count != 1:
+                  if re.match(
+                      r'^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=',
+                      lines[j]
+                  ):
+                      break
+
+              if closing is not None:
+                  candidates.append((i, closing))
+
+          if len(candidates) != 1:
               raise SystemExit(
-                  "ERROR: Expected exactly one GPL DVD-read override; "
-                  f"found {count}"
+                  "Expected exactly one multiline VLC_CONFIGURE_ARGS block; "
+                  f"found {len(candidates)}"
               )
 
-          source = source.replace(old, new, 1)
+          start, end = candidates[0]
+          body = lines[start + 1:end]
 
-          print("PATCHED: GPL configure override")
-          print("Removed: --enable-dvdread")
-          print("Preserved: --enable-live555")
+          removed = [
+              line for line in body
+              if line.strip().rstrip("\\").strip() == "--enable-bluray"
+          ]
 
-          # 4. Add disc-only module blacklist.
-          patch_multiline(
-              "VLC_MODULE_BLACKLIST",
-              set(),
-              {
-                  ".*(dvdread|dvdnav|bluray|cdda|vcd).*",
-              },
-          )
+          if len(removed) != 1:
+              raise SystemExit(
+                  "Expected exactly one --enable-bluray option; "
+                  f"found {len(removed)}"
+              )
+
+          body = [
+              line for line in body
+              if line.strip().rstrip("\\").strip() != "--enable-bluray"
+          ]
+
+          for option in (
+              "--disable-dvdread",
+              "--disable-dvdnav",
+              "--disable-bluray",
+          ):
+              if any(option in line for line in body):
+                  raise SystemExit(f"{option} already exists; refusing duplicate.")
+
+          body.extend([
+              "    --disable-dvdread \\\n",
+              "    --disable-dvdnav \\\n",
+              "    --disable-bluray \\\n",
+          ])
+
+          lines[start + 1:end] = body
+          source = "".join(lines)
+
+          # Remove the separate DVD-read enable override.
+          old = "--enable-live555 --enable-dvdread"
+          if source.count(old) != 1:
+              raise SystemExit(
+                  "Expected exactly one '--enable-live555 --enable-dvdread' "
+                  f"override; found {source.count(old)}"
+              )
+
+          source = source.replace(old, "--enable-live555", 1)
+
+          # Add a disc-only module blacklist.
+          lines = source.splitlines(keepends=True)
+          candidates = []
+
+          for i, line in enumerate(lines):
+              if not re.match(
+                  r'^[ \t]*VLC_MODULE_BLACKLIST[ \t]*=[ \t]*"',
+                  line
+              ):
+                  continue
+
+              closing = None
+
+              for j in range(i + 1, len(lines)):
+                  if lines[j].strip() == '"':
+                      closing = j
+                      break
+
+              if closing is not None:
+                  candidates.append((i, closing))
+
+          if len(candidates) != 1:
+              raise SystemExit(
+                  "Expected exactly one multiline VLC_MODULE_BLACKLIST block; "
+                  f"found {len(candidates)}"
+              )
+
+          start, end = candidates[0]
+
+          blacklist = ".*(dvdread|dvdnav|bluray|cdda|vcd).*"
+
+          if any(blacklist in line for line in lines[start + 1:end]):
+              raise SystemExit("Disc blacklist already exists.")
+
+          lines.insert(end, "    " + blacklist + " \\\n")
+          source = "".join(lines)
 
           path.write_text(source)
 
-          print("Optical disc patch: PASS")
+          print("Optical disc source patch: PASS")
+          print("Added contrib option: --disable-disc")
+          print("Added VLC options: --disable-dvdread, --disable-dvdnav, --disable-bluray")
+          print("Removed DVD/Blu-ray enable options.")
+          print("Added disc module blacklist.")
           PY
 
           echo "===== PATCH VERIFICATION ====="
@@ -345,24 +338,10 @@ jobs:
           grep -Fq -- '--disable-dvdnav' "$FILE"
           grep -Fq -- '--disable-bluray' "$FILE"
 
-          echo "Optical disc source patch: PASS"
-
-      - name: Verify network options unchanged
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          FILE="libvlcjni/buildsystem/compile-libvlc.sh"
-
-          echo "===== NETWORK OPTIONS ====="
-
-          grep -nE \
-            'srt|live555|realrtsp|rtsp|rtmp|http|https|sout|udp|ftp|nfs' \
-            "$FILE" || true
-
           grep -Fq -- '--enable-live555' "$FILE"
 
-          echo "Network-related source settings retained."
+          echo "Optical disc patch verification: PASS"
+          echo "Live555 network support retained: PASS"
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -371,39 +350,51 @@ jobs:
 
           chmod +x buildsystem/compile.sh
 
+          # VLC সোর্স ইতিমধ্যে official get-vlc.sh দিয়ে আনা হয়েছে।
+          # তাই compile.sh-কে আবার সোর্স ডাউনলোড করতে দেওয়া হচ্ছে না।
+          export VLC_SRC_DIR="$GITHUB_WORKSPACE/libvlcjni/vlc"
+
           sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-disc-pruned-build.log
-    
-      - name: Verify pinned VLC Engine base and custom patches
+
+      - name: Verify VLC Engine base and generated modules
         shell: bash
         run: |
           set -euo pipefail
 
           VLC_REPO="libvlcjni/vlc"
 
-          echo "===== VLC ENGINE COMMIT HISTORY ====="
-
-          git -C "$VLC_REPO" log -5 \
-            --format='%H %P %s'
-
-          echo ""
-          echo "Expected VLC Engine base: $VLC_TESTED_HASH"
-
-          git -C "$VLC_REPO" cat-file -e \
-            "$VLC_TESTED_HASH^{commit}"
-
           ACTUAL="$(git -C "$VLC_REPO" rev-parse HEAD)"
-
           echo "Actual VLC Engine HEAD: $ACTUAL"
+          echo "Expected base: $VLC_TESTED_HASH"
+
+          git -C "$VLC_REPO" cat-file -e "$VLC_TESTED_HASH^{commit}"
 
           if ! git -C "$VLC_REPO" merge-base \
             --is-ancestor "$VLC_TESTED_HASH" HEAD; then
-            echo "ERROR: Expected VLC Engine commit is not in HEAD history."
+            echo "ERROR: VLC Engine base ancestry check failed."
             exit 1
           fi
 
-          echo "VLC Engine base commit: PASS"
-          echo "Custom patch ancestry: PASS"
+          echo "VLC Engine base ancestry: PASS"
+
+          VLC_BUILD="$VLC_REPO/build-android-arm-linux-androideabi"
+          MODULES_C="$VLC_BUILD/ndk/libvlcjni-modules.c"
+
+          test -s "$MODULES_C"
+
+          if grep -Eiq \
+            'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
+            "$MODULES_C"; then
+
+            echo "ERROR: Optical disc module registered."
+            grep -Ein \
+              'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
+              "$MODULES_C"
+            exit 1
+          fi
+
+          echo "Generated module registration check: PASS"
 
       - name: Verify Contrib package selection
         shell: bash
@@ -431,30 +422,12 @@ jobs:
             fi
           done
 
-          echo "DVD/Blu-ray Contrib selection: PASS"
+          echo "Optical disc Contrib package check: PASS"
 
-      - name: Verify generated modules and AAR
+      - name: Verify ARMv7 AAR
         shell: bash
         run: |
           set -euo pipefail
-
-          VLC_BUILD="libvlcjni/vlc/build-android-arm-linux-androideabi"
-          MODULES_C="$VLC_BUILD/ndk/libvlcjni-modules.c"
-
-          test -s "$MODULES_C"
-
-          if grep -Eiq \
-            'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
-            "$MODULES_C"; then
-
-            echo "ERROR: Optical disc module registered."
-
-            grep -Ein \
-              'vlc_entry__(dvdread|dvdnav|bluray|libbluray|access_dvd|access_bd|access_cdda|vcd)' \
-              "$MODULES_C"
-
-            exit 1
-          fi
 
           AAR="$(find libvlcjni/libvlc/build/outputs/aar \
             -type f -name '*.aar' -size +0c -print -quit)"
@@ -485,7 +458,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload build and diagnostic logs
+      - name: Upload build and inspection reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -493,5 +466,6 @@ jobs:
           path: |
             armv7-disc-pruned-build.log
             disc-pruning-patch-report.txt
+            source-inspection/
           if-no-files-found: warn
           retention-days: 14
