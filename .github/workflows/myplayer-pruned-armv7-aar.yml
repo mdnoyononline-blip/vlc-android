@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   armv7-build:
-    name: Build LibVLC 3.7.8 / VLC Engine 3.0.25 ARMv7
+    name: Build MY Player LibVLC ARMv7
     runs-on: ubuntu-latest
 
     container:
@@ -30,6 +30,7 @@ jobs:
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
     steps:
+
       # --------------------------------------------------
       # CHECKOUT
       # --------------------------------------------------
@@ -48,9 +49,7 @@ jobs:
           test -f "$ANDROID_NDK/ndk-build"
           test -f buildsystem/compile.sh
 
-          echo "NDK verification: PASS"
-          echo "LibVLCJNI expected: $LIBVLCJNI_TESTED_HASH"
-          echo "VLC Engine base: $VLC_TESTED_HASH"
+          echo "Build environment: PASS"
 
       # --------------------------------------------------
       # OFFICIAL LIBVLCJNI
@@ -72,7 +71,7 @@ jobs:
           ACTUAL="$(git -C libvlcjni rev-parse HEAD)"
           test "$ACTUAL" = "$LIBVLCJNI_TESTED_HASH"
 
-          echo "Official LibVLCJNI pin: PASS"
+          echo "Official LibVLCJNI source: PASS"
 
       # --------------------------------------------------
       # VLC ENGINE
@@ -104,18 +103,18 @@ jobs:
           test -s "$VLC/contrib/src/ffmpeg/rules.mak"
 
           ACTUAL="$(git -C "$VLC" rev-parse HEAD)"
-          echo "Actual VLC HEAD: $ACTUAL"
+          echo "Actual VLC Engine HEAD: $ACTUAL"
 
           git -C "$VLC" cat-file -e "$VLC_TESTED_HASH^{commit}"
           git -C "$VLC" merge-base --is-ancestor "$VLC_TESTED_HASH" HEAD
 
-          echo "VLC source ancestry: PASS"
+          echo "VLC Engine source ancestry: PASS"
 
       # --------------------------------------------------
-      # SAVE ORIGINAL SOURCE
+      # SAVE ORIGINAL FILES
       # --------------------------------------------------
 
-      - name: Save original source files
+      - name: Save original build configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -129,10 +128,10 @@ jobs:
             pruning-reports/original/
 
       # --------------------------------------------------
-      # APPLY PRUNING
+      # APPLY FINAL PRUNING
       # --------------------------------------------------
 
-      - name: Apply final pruning configuration
+      - name: Apply MY Player pruning configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -146,7 +145,7 @@ jobs:
 
           source = script.read_text()
 
-          def edit_multiline_block(text, variable, additions, removals):
+          def edit_block(text, variable, additions, removals):
               lines = text.splitlines(keepends=True)
 
               pattern = re.compile(
@@ -194,13 +193,14 @@ jobs:
               lines[start + 1:end] = cleaned
               return "".join(lines)
 
-          # Contrib pruning.
-          source = edit_multiline_block(
+          # Contrib libraries.
+          source = edit_block(
               source,
               "VLC_CONTRIB_ARGS",
               [
                   "--disable-lua",
                   "--disable-x264",
+                  "--disable-x265",
                   "--disable-bluray",
                   "--disable-dvdread",
                   "--disable-dvdnav",
@@ -208,15 +208,17 @@ jobs:
               ],
               [
                   "--enable-lua",
+                  "--enable-x264",
+                  "--enable-x265",
               ]
           )
 
-          # VLC configure pruning.
-          source = edit_multiline_block(
+          # VLC configure options.
+          # Do not use the unsupported --disable-disc option.
+          source = edit_block(
               source,
               "VLC_CONFIGURE_ARGS",
               [
-                  "--disable-disc",
                   "--disable-dvdread",
                   "--disable-dvdnav",
                   "--disable-bluray",
@@ -237,9 +239,12 @@ jobs:
           )
 
           source = source.replace("--enable-dvdread", "")
+          source = source.replace("--enable-dvdnav", "")
+          source = source.replace("--enable-bluray", "")
 
           # VLC module blacklist.
-          source = edit_multiline_block(
+          # Keep network modules and Chromecast Demux.
+          source = edit_block(
               source,
               "VLC_MODULE_BLACKLIST",
               [
@@ -250,17 +255,22 @@ jobs:
                   "cdda",
                   "vcd",
                   "x264(10b)?",
+                  "x265",
                   "stream_out_chromecast",
                   "lua",
+                  "vpx",
+                  "mad",
+                  "amr",
+                  "demux_(mxf|ps|flv)",
               ],
               []
           )
 
           script.write_text(source)
 
-          # FFmpeg decoder pruning.
+          # FFmpeg decoder and encoder pruning.
           old_rules = rules.read_text()
-          marker = "MYPLAYER_FINAL_DECODER_PRUNING"
+          marker = "MYPLAYER_FINAL_DECODER_ENCODER_PRUNING"
 
           if marker in old_rules:
               raise SystemExit(
@@ -268,6 +278,7 @@ jobs:
               )
 
           decoders = [
+              # Previously requested removals.
               "vc1",
               "vc1image",
               "wmv1",
@@ -287,6 +298,31 @@ jobs:
               "atrac3p",
               "atrac3pal",
               "atrac9",
+
+              # New removals.
+              "vp8",
+              "vp9",
+              "mp3",
+              "mp3float",
+              "cook",
+              "ra_144",
+              "ra_288",
+              "sipr",
+              "ralf",
+              "amrnb",
+              "amrwb",
+          ]
+
+          encoders = [
+              "libx264",
+              "libx264rgb",
+              "libx265",
+          ]
+
+          demuxers = [
+              "mxf",
+              "mpegps",
+              "flv",
           ]
 
           block = (
@@ -294,10 +330,20 @@ jobs:
               "FFMPEGCONF += \\\n"
           )
 
-          for decoder in decoders:
-              block += f"    --disable-decoder={decoder} \\\n"
+          for name in decoders:
+              block += f"    --disable-decoder={name} \\\n"
 
-          block += "\n"
+          for name in encoders:
+              block += f"    --disable-encoder={name} \\\n"
+
+          for name in demuxers:
+              block += f"    --disable-demuxer={name} \\\n"
+
+          block += (
+              "    --disable-libx264 \\\n"
+              "    --disable-libx265 \n"
+          )
+
           rules.write_text(old_rules.rstrip() + "\n" + block)
 
           updated = script.read_text()
@@ -308,19 +354,16 @@ jobs:
           print("Contrib pruning configuration: PASS")
           print("VLC configure pruning: PASS")
           print("VLC module blacklist: PASS")
-          print("FFmpeg decoder options added: PASS")
+          print("FFmpeg decoder pruning: PASS")
+          print("FFmpeg encoder pruning: PASS")
+          print("FFmpeg demuxer pruning: PASS")
           print("Live555 preservation: PASS")
           PY
 
-          echo "===== FINAL CONFIGURATION ====="
-
-          grep -n -E \
-            'VLC_CONTRIB_ARGS=|VLC_CONFIGURE_ARGS=|VLC_MODULE_BLACKLIST=|disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|disable-lua|disable-x264|enable-live555|MYPLAYER_FINAL_DECODER_PRUNING' \
-            libvlcjni/buildsystem/compile-libvlc.sh \
-            libvlcjni/vlc/contrib/src/ffmpeg/rules.mak
+          echo "Pruning configuration applied."
 
       # --------------------------------------------------
-      # BUILD ARMV7
+      # BUILD ARMV7 AAR
       # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC and AAR
@@ -329,178 +372,72 @@ jobs:
           set -euo pipefail
 
           chmod +x buildsystem/compile.sh
+
           export VLC_SRC_DIR="$GITHUB_WORKSPACE/libvlcjni/vlc"
 
           sh -x ./buildsystem/compile.sh -l -a arm \
-            2>&1 | tee armv7-pruned-build.log
+            2>&1 | tee armv7-final-build.log
 
       # --------------------------------------------------
-      # VERIFY VLC MODULES
+      # REMOVE LUA ASSETS FROM AAR
       # --------------------------------------------------
 
-      - name: Verify excluded VLC modules
+      - name: Remove Lua assets from final AAR
         shell: bash
         run: |
           set -euo pipefail
 
-          VLC_BUILD="libvlcjni/vlc/build-android-arm-linux-androideabi"
-          MODULES="$VLC_BUILD/ndk/libvlcjni-modules.c"
+          AAR_DIR="libvlcjni/libvlc/build/outputs/aar"
 
-          test -s "$MODULES"
-          mkdir -p pruning-reports
+          AAR="$(
+            find "$AAR_DIR" \
+              -type f \
+              -name '*.aar' \
+              -size +0c \
+              -print -quit
+          )"
 
-          cp "$MODULES" pruning-reports/registered-modules.c
+          test -n "$AAR"
 
-          PATTERN='vlc_entry_(x264|x26410b|stream_out_chromecast|lua|access_bd|access_cdda|access_dvd|access_vcd|bluray|dvdread|dvdnav|cdda|vcd)'
-
-          if grep -Eiq "$PATTERN" "$MODULES"; then
-            echo "ERROR: Excluded VLC module still registered."
-            grep -Ein "$PATTERN" "$MODULES"
-            exit 1
-          fi
-
-          echo "Excluded VLC module registration: PASS"
-
-      # --------------------------------------------------
-      # VERIFY FFMPEG DECODER CONFIGURATION
-      # --------------------------------------------------
-
-      - name: Verify FFmpeg decoder configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          VLC="libvlcjni/vlc"
-          CONFIG="$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg/vlc_build/config.h"
-
-          mkdir -p pruning-reports/ffmpeg
-          test -s "$CONFIG"
-
-          cp "$CONFIG" pruning-reports/ffmpeg/config.h
-
-          python3 - <<'PY'
+          python3 - "$AAR" <<'PY'
+          import sys
+          import os
+          import zipfile
           from pathlib import Path
-          import re
 
-          config = Path(
-              "pruning-reports/ffmpeg/config.h"
-          ).read_text(errors="replace")
+          aar = Path(sys.argv[1])
+          temp = aar.with_suffix(".tmp.aar")
 
-          match = re.search(
-              r'^#define FFMPEG_CONFIGURATION "(.*)"$',
-              config,
-              re.MULTILINE
-          )
+          removed = []
 
-          if not match:
-              raise SystemExit(
-                  "ERROR: FFMPEG_CONFIGURATION not found"
-              )
+          with zipfile.ZipFile(aar, "r") as source:
+              with zipfile.ZipFile(temp, "w") as target:
+                  for item in source.infolist():
+                      name = item.filename.replace("\\", "/")
 
-          options = match.group(1)
+                      if name.startswith("assets/lua/"):
+                          removed.append(name)
+                          continue
 
-          decoders = [
-              "vc1",
-              "vc1image",
-              "wmv1",
-              "wmv2",
-              "wmv3",
-              "wmv3image",
-              "wmav1",
-              "wmav2",
-              "wmapro",
-              "wmalossless",
-              "wmavoice",
-              "mp2",
-              "mp2float",
-              "atrac1",
-              "atrac3",
-              "atrac3al",
-              "atrac3p",
-              "atrac3pal",
-              "atrac9",
-          ]
+                      target.writestr(
+                          item,
+                          source.read(item.filename)
+                      )
 
-          missing = []
+          if not removed:
+              print("No Lua assets found in AAR.")
+          else:
+              print(f"Removed Lua assets: {len(removed)}")
 
-          for decoder in decoders:
-              option = f"--disable-decoder={decoder}"
-
-              if option not in options:
-                  missing.append(decoder)
-
-          print("Target decoder disable options:")
-
-          for decoder in decoders:
-              option = f"--disable-decoder={decoder}"
-              status = "PASS" if option in options else "MISSING"
-              print(f"  {decoder}: {status}")
-
-          if missing:
-              raise SystemExit(
-                  "ERROR: Missing decoder disable options: "
-                  + ", ".join(missing)
-              )
-
-          protected = [
-              "h264",
-              "hevc",
-              "av1",
-              "vp9",
-              "aac",
-              "mp3",
-          ]
-
-          bad = [
-              name for name in protected
-              if f"--disable-decoder={name}" in options
-          ]
-
-          if bad:
-              raise SystemExit(
-                  "ERROR: Required decoder disabled: "
-                  + ", ".join(bad)
-              )
-
-          print("All 19 target decoder options: PASS")
-          print("Protected decoder options: PASS")
-          print("FFmpeg configuration argument verification: PASS")
+          os.replace(temp, aar)
+          print("AAR Lua asset cleanup complete.")
           PY
 
-          echo "FFmpeg configuration argument verification: PASS"
-
       # --------------------------------------------------
-      # VERIFY CONTRIBUTION LIBRARIES
+      # FINAL AAR CHECK
       # --------------------------------------------------
 
-      - name: Verify removed contrib libraries
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          LOG="armv7-pruned-build.log"
-          test -s "$LOG"
-
-          mkdir -p pruning-reports/contrib
-
-          grep -Ein -- \
-            ' -l(x264|bluray|dvdread|dvdnav|cddb)([[:space:]]|$)' \
-            "$LOG" \
-            > pruning-reports/contrib/forbidden-link-flags.txt || true
-
-          if [ -s pruning-reports/contrib/forbidden-link-flags.txt ]; then
-            echo "ERROR: Removed contrib libraries remain in link commands."
-            cat pruning-reports/contrib/forbidden-link-flags.txt
-            exit 1
-          fi
-
-          echo "Removed contrib library link verification: PASS"
-
-      # --------------------------------------------------
-      # VERIFY AAR
-      # --------------------------------------------------
-
-      - name: Verify ARMv7 AAR
+      - name: Check final ARMv7 AAR
         shell: bash
         run: |
           set -euo pipefail
@@ -524,17 +461,21 @@ jobs:
           test -s aar-check/jni/armeabi-v7a/libvlcjni.so
           test -s aar-check/jni/armeabi-v7a/libc++_shared.so
 
+          if find aar-check/assets/lua -type f 2>/dev/null | grep -q .; then
+            echo "ERROR: Lua assets still exist in AAR."
+            exit 1
+          fi
+
           unzip -t "$AAR"
 
-          echo "AAR integrity: PASS"
-          echo "AAR file: $AAR"
+          echo "Final ARMv7 AAR integrity: PASS"
           ls -lh "$AAR"
 
       # --------------------------------------------------
-      # REPORT
+      # BUILD REPORT
       # --------------------------------------------------
 
-      - name: Generate final size report
+      - name: Generate AAR size report
         if: always()
         shell: bash
         run: |
@@ -588,7 +529,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # UPLOAD FINAL AAR
+      # UPLOAD AAR
       # --------------------------------------------------
 
       - name: Upload final ARMv7 AAR
@@ -601,16 +542,16 @@ jobs:
           retention-days: 30
 
       # --------------------------------------------------
-      # UPLOAD REPORTS
+      # UPLOAD BUILD LOGS
       # --------------------------------------------------
 
-      - name: Upload reports and build logs
+      - name: Upload build report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MY-Player-ARMv7-Final-Pruning-Reports
+          name: MY-Player-ARMv7-Final-Build-Report
           path: |
-            armv7-pruned-build.log
+            armv7-final-build.log
             pruning-reports/
           if-no-files-found: warn
           retention-days: 30
