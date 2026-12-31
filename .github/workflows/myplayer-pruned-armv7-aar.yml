@@ -1,4 +1,4 @@
-name: MY Player - ARMv7 Final Pruned AAR
+name: MY Player - ARMv7 Source Configuration Diagnostic
 
 on:
   push:
@@ -10,12 +10,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: myplayer-armv7-pruned-aar
+  group: myplayer-armv7-source-diagnostic
   cancel-in-progress: false
 
 jobs:
-  armv7-build:
-    name: Build MY Player LibVLC ARMv7
+  diagnose:
+    name: Inspect Official LibVLC Build Configuration
     runs-on: ubuntu-latest
 
     container:
@@ -23,9 +23,6 @@ jobs:
       options: --user 0
 
     env:
-      ANDROID_SDK: /sdk/android-sdk-linux
-      ANDROID_HOME: /sdk/android-sdk-linux
-      ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
       LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
@@ -36,13 +33,13 @@ jobs:
           ref: myplayer-source-pruning
           fetch-depth: 0
 
-      - name: Verify build environment
+      - name: Verify environment
         shell: bash
         run: |
           set -euo pipefail
-          test -f "$ANDROID_NDK/ndk-build"
-          test -f buildsystem/compile.sh
-          echo "Build environment: PASS"
+          git --version
+          python3 --version
+          echo "Diagnostic environment: PASS"
 
       - name: Checkout official LibVLCJNI
         shell: bash
@@ -55,591 +52,108 @@ jobs:
             https://code.videolan.org/videolan/libvlcjni.git \
             libvlcjni
 
-          git -C libvlcjni checkout --detach "$LIBVLCJNI_TESTED_HASH"
+          git -C libvlcjni checkout --detach \
+            "$LIBVLCJNI_TESTED_HASH"
 
           ACTUAL="$(git -C libvlcjni rev-parse HEAD)"
           test "$ACTUAL" = "$LIBVLCJNI_TESTED_HASH"
 
-          echo "Official LibVLCJNI source: PASS"
+          echo "Official LibVLCJNI commit: $ACTUAL"
 
-      - name: Fetch VLC Engine
+      - name: Fetch official VLC Engine
         shell: bash
         run: |
           set -euo pipefail
 
-          git config --global user.name "MY Player Build"
-          git config --global user.email "myplayer-build@example.invalid"
+          git config --global user.name "MY Player Diagnostic"
+          git config --global user.email "myplayer-diagnostic@example.invalid"
 
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni/vlc"
 
           cd libvlcjni
+
           chmod +x buildsystem/get-vlc.sh
           ./buildsystem/get-vlc.sh
+
           cd "$GITHUB_WORKSPACE"
 
           VLC="libvlcjni/vlc"
 
-          test -d "$VLC/.git"
           test -s libvlcjni/buildsystem/compile-libvlc.sh
-          test -s "$VLC/contrib/src/ffmpeg/rules.mak"
+          test -s "$VLC/configure.ac"
 
           ACTUAL="$(git -C "$VLC" rev-parse HEAD)"
+
           echo "Actual VLC Engine HEAD: $ACTUAL"
 
-          git -C "$VLC" cat-file -e "$VLC_TESTED_HASH^{commit}"
-          git -C "$VLC" merge-base --is-ancestor "$VLC_TESTED_HASH" HEAD
+          git -C "$VLC" cat-file -e \
+            "$VLC_TESTED_HASH^{commit}"
 
-          echo "VLC Engine source ancestry: PASS"
+          git -C "$VLC" merge-base --is-ancestor \
+            "$VLC_TESTED_HASH" HEAD
 
-      - name: Save original build configuration
+          echo "VLC Engine ancestry: PASS"
+
+      - name: Inspect actual build configuration
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p pruning-reports/original
-
-          cp libvlcjni/buildsystem/compile-libvlc.sh \
-            pruning-reports/original/
-
-          cp libvlcjni/vlc/contrib/src/ffmpeg/rules.mak \
-            pruning-reports/original/
-
-      - name: Apply MY Player final pruning
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          script = Path("libvlcjni/buildsystem/compile-libvlc.sh")
-          rules = Path("libvlcjni/vlc/contrib/src/ffmpeg/rules.mak")
-
-          source = script.read_text()
-
-          def replace_once(text, old, new, label):
-              count = text.count(old)
-              if count != 1:
-                  raise SystemExit(
-                      f"{label}: expected exactly one match, found {count}"
-                  )
-              return text.replace(old, new, 1)
-
-          # --------------------------------------------------
-          # 1. CONTRIB CONFIGURATION
-          # --------------------------------------------------
-
-          contrib_changes = {
-              "--enable-lua": "--disable-lua",
-              "--enable-upnp": "--disable-upnp",
-              "--enable-smb2": "--disable-smb2",
-              "--enable-nfs": "--disable-nfs",
-              "--enable-vpx": "--disable-vpx",
-          }
-
-          for old, new in contrib_changes.items():
-              if old in source:
-                  source = source.replace(old, new)
-
-          if "--disable-x264" not in source:
-              source = source.replace(
-                  '    --disable-x265 \\',
-                  '    --disable-x264 \\\n'
-                  '    --disable-x265 \\',
-                  1
-              )
-
-          # --------------------------------------------------
-          # 2. VLC CONFIGURATION
-          # --------------------------------------------------
-
-          source = source.replace("--enable-live555", "")
-          source = source.replace("--enable-bluray", "")
-          source = source.replace("--enable-dvdread", "")
-          source = source.replace("--enable-dvdnav", "")
-          source = source.replace("--enable-lua", "")
-
-          configure_marker = 'VLC_CONFIGURE_ARGS="'
-
-          if source.count(configure_marker) != 1:
-              raise SystemExit(
-                  "VLC_CONFIGURE_ARGS declaration is not unique"
-              )
-
-          start = source.index(configure_marker)
-          end = source.index('\n"', start)
-
-          configure_block = source[start:end]
-
-          required_configure_flags = [
-              "--disable-live555",
-              "--disable-bluray",
-              "--disable-dvdread",
-              "--disable-dvdnav",
-              "--disable-vcd",
-              "--disable-lua",
-          ]
-
-          for flag in required_configure_flags:
-              if flag not in configure_block:
-                  configure_block += f" \\\n    {flag}"
-
-          source = source[:start] + configure_block + source[end:]
-
-          # Remove later license-specific re-enabling.
-          source = source.replace(
-              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --enable-live555"',
-              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --disable-live555"'
-          )
-
-          source = source.replace(
-              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --enable-live555 --enable-dvdread"',
-              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --disable-live555 --disable-dvdread"'
-          )
-
-          # --------------------------------------------------
-          # 3. FINAL STATIC MODULE BLACKLIST
-          # --------------------------------------------------
-
-          marker = 'VLC_MODULE_BLACKLIST="'
-
-          if source.count(marker) != 1:
-              raise SystemExit(
-                  "VLC_MODULE_BLACKLIST declaration is not unique"
-              )
-
-          start = source.index(marker)
-          end = source.index('\n"', start)
-
-          block = source[start:end]
-
-          modules_to_exclude = [
-              # Optical disc
-              "access_bd",
-              "access_cdda",
-              "access_dvd",
-              "access_vcd",
-              "bluray",
-              "dvdread",
-              "dvdnav",
-              "cdda",
-              "vcd",
-              "svcdsub",
-
-              # Live555 and streaming protocols
-              "live555",
-              "udp",
-              "rtp",
-              "rtpvideo",
-              "access_output_udp",
-              "stream_out_rtp",
-              "vod_rtsp",
-
-              # Network browsing
-              "dsm",
-              "smb",
-              "smb2",
-              "nfs",
-              "upnp",
-
-              # 360-degree video
-              "ball",
-
-              # 3D spatial audio
-              "spatialaudio",
-              "spatializer",
-              "headphone_channel_mixer",
-
-              # Chromecast Stream Output only
-              "stream_out_chromecast",
-
-              # Video decoders
-              "vpx",
-              "vc1",
-              "packetizer_vc1",
-
-              # Audio decoders
-              "mpg123",
-              "real",
-
-              # Lua
-              "lua",
-
-              # MPEG-1/2 modules
-              "mpgv",
-              "ps",
-          ]
-
-          existing = set(
-              line.strip().rstrip("\\").strip()
-              for line in block.splitlines()[1:]
-          )
-
-          additions = [
-              name for name in modules_to_exclude
-              if name not in existing
-          ]
-
-          if additions:
-              block += "\n" + "\n".join(
-                  "    " + name + " \\\\"
-                  for name in additions
-              )
-
-          source = source[:start] + block + source[end:]
-
-          script.write_text(source)
-
-          # --------------------------------------------------
-          # 4. FFMPEG DECODER / ENCODER / DEMUXER PRUNING
-          # --------------------------------------------------
-
-          old_rules = rules.read_text()
-
-          ffmpeg_marker = "MYPLAYER_FINAL_DECODER_ENCODER_PRUNING"
-
-          if ffmpeg_marker in old_rules:
-              raise SystemExit(
-                  "FFmpeg pruning block already exists"
-              )
-
-          decoders = [
-              "vc1",
-              "vc1image",
-              "wmv1",
-              "wmv2",
-              "wmv3",
-              "wmv3image",
-              "wmav1",
-              "wmav2",
-              "wmapro",
-              "wmalossless",
-              "wmavoice",
-              "mp2",
-              "mp2float",
-              "atrac1",
-              "atrac3",
-              "atrac3al",
-              "atrac3p",
-              "atrac3pal",
-              "atrac9",
-              "vp8",
-              "vp9",
-              "mp3",
-              "mp3float",
-              "cook",
-              "ra_144",
-              "ra_288",
-              "sipr",
-              "ralf",
-              "amrnb",
-              "amrwb",
-          ]
-
-          encoders = [
-              "libx264",
-              "libx264rgb",
-              "libx265",
-          ]
-
-          demuxers = [
-              "mxf",
-              "mpegps",
-              "flv",
-          ]
-
-          protocols = [
-              "rtsp",
-              "rtmp",
-              "rtmpe",
-              "rtmps",
-              "rtmpt",
-              "rtmpte",
-              "rtmpts",
-              "srt",
-              "udp",
-              "rtp",
-          ]
-
-          block = (
-              "\n# " + ffmpeg_marker + "\n"
-              "FFMPEGCONF += \\\n"
-          )
-
-          for name in decoders:
-              block += f"    --disable-decoder={name} \\\n"
-
-          for name in encoders:
-              block += f"    --disable-encoder={name} \\\n"
-
-          for name in demuxers:
-              block += f"    --disable-demuxer={name} \\\n"
-
-          for name in protocols:
-              block += f"    --disable-protocol={name} \\\n"
-
-          block += (
-              "    --disable-libx264 \\\n"
-              "    --disable-libx265 \n"
-          )
-
-          rules.write_text(old_rules.rstrip() + "\n" + block)
-
-          # --------------------------------------------------
-          # 5. CONFIGURATION CHECKS
-          # --------------------------------------------------
-
-          updated = script.read_text()
-
-          if "--enable-live555" in updated:
-              raise SystemExit(
-                  "ERROR: Live555 was re-enabled"
-              )
-
-          if "--enable-bluray" in updated:
-              raise SystemExit(
-                  "ERROR: Blu-ray was re-enabled"
-              )
-
-          if "--enable-lua" in updated:
-              raise SystemExit(
-                  "ERROR: Lua was re-enabled"
-              )
-
-          for name in modules_to_exclude:
-              if name not in updated:
-                  raise SystemExit(
-                      f"ERROR: Missing module blacklist entry: {name}"
-                  )
-
-          print("Contrib pruning configuration: PASS")
-          print("VLC configure pruning: PASS")
-          print("Static module blacklist: PASS")
-          print("FFmpeg decoder pruning: PASS")
-          print("FFmpeg encoder pruning: PASS")
-          print("FFmpeg demuxer pruning: PASS")
-          print("FFmpeg protocol pruning: PASS")
-          PY
-
-          echo "MY Player pruning configuration applied."
-
-      - name: Build ARMv7 LibVLC and AAR
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          chmod +x buildsystem/compile.sh
-
-          export VLC_SRC_DIR="$GITHUB_WORKSPACE/libvlcjni/vlc"
-
-          sh -x ./buildsystem/compile.sh -l -a arm \
-            2>&1 | tee armv7-final-build.log
-
-      - name: Verify final static module selection
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          MODULES="libvlcjni/vlc/build-android-arm-linux-androideabi/ndk/libvlcjni-modules.c"
-
-          test -s "$MODULES"
-
-          forbidden=(
-            live555
-            udp
-            rtp
-            rtpvideo
-            access_output_udp
-            stream_out_rtp
-            vod_rtsp
-            dsm
-            smb2
-            nfs
-            upnp
-            ball
-            spatialaudio
-            spatializer
-            headphone_channel_mixer
-            stream_out_chromecast
-            vpx
-            vc1
-            packetizer_vc1
-            mpg123
-            real
-            lua
-            mpgv
-            ps
-          )
-
-          for name in "${forbidden[@]}"; do
-            if grep -q "vlc_entry__${name}" "$MODULES"; then
-              echo "ERROR: Module still registered: $name"
-              exit 1
-            fi
-          done
-
-          echo "Forbidden static modules: NOT REGISTERED"
-          echo "Static module selection: PASS"
-
-      - name: Remove Lua and HRTF assets from final AAR
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          AAR_DIR="libvlcjni/libvlc/build/outputs/aar"
-
-          AAR="$(
-            find "$AAR_DIR" \
-              -type f \
-              -name '*.aar' \
-              -size +0c \
-              -print -quit
-          )"
-
-          test -n "$AAR"
-
-          python3 - "$AAR" <<'PY'
-          import sys
-          import os
-          import zipfile
-          from pathlib import Path
-
-          aar = Path(sys.argv[1])
-          temp = aar.with_suffix(".tmp.aar")
-
-          with zipfile.ZipFile(aar, "r") as source:
-              with zipfile.ZipFile(temp, "w") as target:
-                  for item in source.infolist():
-                      name = item.filename.replace("\\", "/")
-
-                      if name.startswith("assets/lua/"):
-                          continue
-
-                      if name.startswith("assets/hrtfs/"):
-                          continue
-
-                      target.writestr(
-                          item,
-                          source.read(item.filename)
-                      )
-
-          os.replace(temp, aar)
-
-          print("Lua assets removed.")
-          print("HRTF assets removed.")
-          PY
-
-      - name: Check final ARMv7 AAR
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          AAR_DIR="libvlcjni/libvlc/build/outputs/aar"
-
-          AAR="$(
-            find "$AAR_DIR" \
-              -type f \
-              -name '*.aar' \
-              -size +0c \
-              -print -quit
-          )"
-
-          test -n "$AAR"
-
-          mkdir -p aar-check
-          unzip -q "$AAR" -d aar-check
-
-          test -s aar-check/jni/armeabi-v7a/libvlc.so
-          test -s aar-check/jni/armeabi-v7a/libvlcjni.so
-          test -s aar-check/jni/armeabi-v7a/libc++_shared.so
-
-          if find aar-check/assets/lua -type f 2>/dev/null | grep -q .; then
-            echo "ERROR: Lua assets still exist."
-            exit 1
-          fi
-
-          if find aar-check/assets/hrtfs -type f 2>/dev/null | grep -q .; then
-            echo "ERROR: HRTF assets still exist."
-            exit 1
-          fi
-
-          unzip -t "$AAR"
-
-          echo "Final ARMv7 AAR integrity: PASS"
-          ls -lh "$AAR"
-
-      - name: Generate AAR size report
+          mkdir -p diagnostic-report
+
+          SCRIPT="libvlcjni/buildsystem/compile-libvlc.sh"
+          CONFIGURE="libvlcjni/vlc/configure.ac"
+
+          cp "$SCRIPT" diagnostic-report/compile-libvlc.sh
+          cp "$CONFIGURE" diagnostic-report/configure.ac
+
+          {
+            echo "MY PLAYER - OFFICIAL SOURCE DIAGNOSTIC"
+            echo "======================================"
+            echo
+            echo "LibVLCJNI commit:"
+            git -C libvlcjni rev-parse HEAD
+            echo
+            echo "VLC Engine commit:"
+            git -C libvlcjni/vlc rev-parse HEAD
+            echo
+            echo "Build script line count:"
+            wc -l "$SCRIPT"
+            echo
+            echo "Relevant build-script declarations:"
+            grep -n -E \
+              'VLC_CONFIGURE_ARGS|VLC_CONTRIB_ARGS|VLC_MODULE_BLACKLIST|CONFIGURE_ARGS|CONTRIB_ARGS|live555|bluray|dvdread|dvdnav|vcd|lua|chromecast|spatialaudio|hrtfs' \
+              "$SCRIPT" || true
+            echo
+            echo "Relevant configure.ac options:"
+            grep -n -i -E \
+              'live555|bluray|dvdread|dvdnav|vcd|lua|chromecast|spatialaudio|rtsp|rtmp|srt|udp|rtp|smb|nfs|upnp|vpx' \
+              "$CONFIGURE" || true
+          } > diagnostic-report/configuration-index.txt
+
+          {
+            echo "===== compile-libvlc.sh: numbered full source ====="
+            nl -ba "$SCRIPT"
+            echo
+            echo "===== configure.ac: relevant options ====="
+            grep -n -i -C 4 -E \
+              'live555|bluray|dvdread|dvdnav|vcd|lua|chromecast|spatialaudio|rtsp|rtmp|srt|udp|rtp|smb|nfs|upnp|vpx' \
+              "$CONFIGURE" || true
+          } > diagnostic-report/source-analysis.txt
+
+          echo "===== CONFIGURATION INDEX ====="
+          cat diagnostic-report/configuration-index.txt
+
+          echo "===== SOURCE ANALYSIS GENERATED ====="
+          ls -lh diagnostic-report/
+
+      - name: Upload diagnostic report
         if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p pruning-reports/size
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import zipfile
-
-          aar_dir = Path(
-              "libvlcjni/libvlc/build/outputs/aar"
-          )
-
-          files = list(aar_dir.glob("*.aar"))
-
-          if not files:
-              print("No AAR produced.")
-              raise SystemExit(0)
-
-          aar = max(
-              files,
-              key=lambda p: p.stat().st_size
-          )
-
-          lines = [
-              "MY PLAYER ARMv7 FINAL AAR",
-              "=========================",
-              f"File: {aar.name}",
-              f"Size: {aar.stat().st_size} bytes",
-              f"MiB: {aar.stat().st_size / 1048576:.4f}",
-              ""
-          ]
-
-          with zipfile.ZipFile(aar) as z:
-              for item in z.infolist():
-                  if item.filename.endswith(".so"):
-                      lines.append(
-                          f"{item.filename}: "
-                          f"{item.file_size} bytes"
-                      )
-
-          report = "\n".join(lines) + "\n"
-
-          Path(
-              "pruning-reports/size/final-size-report.txt"
-          ).write_text(report)
-
-          print(report)
-          PY
-
-      - name: Upload final ARMv7 AAR
-        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MY-Player-ARMv7-Final-Pruned-AAR
-          path: libvlcjni/libvlc/build/outputs/aar/*.aar
+          name: MY-Player-Official-LibVLC-Source-Diagnostic
+          path: diagnostic-report/
           if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload build report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: MY-Player-ARMv7-Final-Build-Report
-          path: |
-            armv7-final-build.log
-            pruning-reports/
-          if-no-files-found: warn
           retention-days: 30
