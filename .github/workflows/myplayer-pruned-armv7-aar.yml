@@ -26,7 +26,6 @@ jobs:
       ANDROID_SDK: /sdk/android-sdk-linux
       ANDROID_HOME: /sdk/android-sdk-linux
       ANDROID_NDK: /sdk/android-sdk-linux/ndk/21.4.7075529
-
       LIBVLCJNI_TESTED_HASH: 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
       VLC_TESTED_HASH: 84177b2273abc5c4300234e6e18b55a4d2dd5a03
 
@@ -51,7 +50,7 @@ jobs:
           echo "VLC Engine base: $VLC_TESTED_HASH"
 
       # --------------------------------------------------
-      # OFFICIAL LIBVLCJNI SOURCE
+      # OFFICIAL LIBVLCJNI
       # --------------------------------------------------
 
       - name: Checkout official LibVLCJNI
@@ -74,7 +73,7 @@ jobs:
           echo "Official LibVLCJNI pin: PASS"
 
       # --------------------------------------------------
-      # VLC ENGINE SOURCE
+      # VLC ENGINE
       # --------------------------------------------------
 
       - name: Fetch VLC Engine
@@ -82,7 +81,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          # FIX: Configure Git identity before applying VLC patches.
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@example.invalid"
 
@@ -152,45 +150,53 @@ jobs:
 
           source = script.read_text()
 
-          def edit_block(text, variable, additions, removals):
+          def edit_multiline_block(text, variable, additions, removals):
               lines = text.splitlines(keepends=True)
 
-              starts = [
-                  i for i, line in enumerate(lines)
-                  if re.match(
-                      rf'^\s*{variable}\s*=\s*"',
-                      line
-                  )
-              ]
+              # Only match the original declaration:
+              # VARIABLE="\
+              # or VARIABLE="
+              # Do not match later assignments such as:
+              # VARIABLE="$VARIABLE --enable-..."
+              starts = []
+
+              pattern = re.compile(
+                  rf'^\s*{re.escape(variable)}\s*=\s*"\s*(?:\\\s*)?$'
+              )
+
+              for i, line in enumerate(lines):
+                  if pattern.match(line.rstrip("\r\n")):
+                      starts.append(i)
 
               if len(starts) != 1:
                   raise SystemExit(
-                      f"{variable}: expected one block, "
-                      f"found {len(starts)}"
+                      f"{variable}: expected exactly one "
+                      f"multiline declaration, found {len(starts)}"
                   )
 
               start = starts[0]
 
-              ends = [
-                  i for i in range(start + 1, len(lines))
-                  if lines[i].strip() == '"'
-              ]
+              end = None
 
-              if not ends:
+              for i in range(start + 1, len(lines)):
+                  if lines[i].strip() == '"':
+                      end = i
+                      break
+
+              if end is None:
                   raise SystemExit(
-                      f"{variable}: closing quote missing"
+                      f"{variable}: closing quote not found"
                   )
-
-              end = ends[0]
 
               body = lines[start + 1:end]
 
               cleaned = []
 
               for line in body:
-                  stripped = line.strip().rstrip("\\").strip()
+                  value = line.strip()
+                  value = value.rstrip("\\").strip()
 
-                  if stripped in removals:
+                  if value in removals:
                       continue
 
                   cleaned.append(line)
@@ -207,16 +213,20 @@ jobs:
 
               return "".join(lines)
 
-          # 1. Disable Lua in Contrib bootstrap.
-          source = edit_block(
+          # 1. Contrib Lua exclusion.
+          source = edit_multiline_block(
               source,
               "VLC_CONTRIB_ARGS",
-              ["--disable-lua"],
-              ["--enable-lua"]
+              [
+                  "--disable-lua",
+              ],
+              [
+                  "--enable-lua",
+              ]
           )
 
-          # 2. Disable optical discs and Lua in VLC configure.
-          source = edit_block(
+          # 2. VLC configure exclusions.
+          source = edit_multiline_block(
               source,
               "VLC_CONFIGURE_ARGS",
               [
@@ -235,7 +245,7 @@ jobs:
               ]
           )
 
-          # Remove GPL DVD override, but preserve Live555.
+          # Remove GPL DVD override but preserve Live555.
           source = source.replace(
               "--enable-live555 --enable-dvdread",
               "--enable-live555"
@@ -246,8 +256,8 @@ jobs:
               ""
           )
 
-          # 3. Add module blacklist entries.
-          source = edit_block(
+          # 3. VLC module blacklist.
+          source = edit_multiline_block(
               source,
               "VLC_MODULE_BLACKLIST",
               [
@@ -314,23 +324,37 @@ jobs:
               old_rules.rstrip() + "\n" + block
           )
 
-          print("VLC configure exclusions: PASS")
-          print("Lua exclusion: PASS")
-          print("Disc exclusion: PASS")
+          # 5. Verify important preserved options.
+          updated = script.read_text()
+
+          if "--enable-live555" not in updated:
+              raise SystemExit(
+                  "ERROR: Live555 was unexpectedly removed"
+              )
+
+          if "--disable-srt" not in updated:
+              raise SystemExit(
+                  "ERROR: Original SRT setting changed"
+              )
+
+          print("Contrib argument block: PASS")
+          print("VLC configure block: PASS")
           print("VLC module blacklist: PASS")
           print("FFmpeg decoder exclusions: PASS")
+          print("Live555 preservation: PASS")
+          print("SRT original setting preserved: PASS")
 
           PY
 
           echo "===== FINAL CONFIGURATION ====="
 
           grep -n -E \
-            'disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|disable-lua|x264|stream_out_chromecast|MYPLAYER_FINAL_DECODER_PRUNING' \
+            'VLC_CONTRIB_ARGS=|VLC_CONFIGURE_ARGS=|VLC_MODULE_BLACKLIST=|disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|disable-lua|enable-live555|x264|stream_out_chromecast|MYPLAYER_FINAL_DECODER_PRUNING' \
             libvlcjni/buildsystem/compile-libvlc.sh \
             libvlcjni/vlc/contrib/src/ffmpeg/rules.mak
 
       # --------------------------------------------------
-      # BUILD
+      # BUILD ARMV7
       # --------------------------------------------------
 
       - name: Build ARMv7 LibVLC and AAR
@@ -355,7 +379,6 @@ jobs:
           set -euo pipefail
 
           VLC_BUILD="libvlcjni/vlc/build-android-arm-linux-androideabi"
-
           MODULES="$VLC_BUILD/ndk/libvlcjni-modules.c"
 
           test -s "$MODULES"
@@ -435,7 +458,9 @@ jobs:
           ]
 
           if not configs:
-              raise SystemExit("No readable FFmpeg config.h")
+              raise SystemExit(
+                  "No readable FFmpeg config.h"
+              )
 
           enabled = []
           found = set()
@@ -588,4 +613,3 @@ jobs:
             pruning-reports/
           if-no-files-found: warn
           retention-days: 30
-          
