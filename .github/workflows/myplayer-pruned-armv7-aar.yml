@@ -106,7 +106,7 @@ jobs:
           cp libvlcjni/vlc/contrib/src/ffmpeg/rules.mak \
             pruning-reports/original/
 
-      - name: Apply MY Player pruning configuration
+      - name: Apply MY Player final pruning
         shell: bash
         run: |
           set -euo pipefail
@@ -120,149 +120,188 @@ jobs:
 
           source = script.read_text()
 
-          def edit_block(text, variable, additions, removals):
-              lines = text.splitlines(keepends=True)
+          def replace_once(text, old, new, label):
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(
+                      f"{label}: expected exactly one match, found {count}"
+                  )
+              return text.replace(old, new, 1)
 
-              pattern = re.compile(
-                  rf'^\s*{re.escape(variable)}\s*=\s*"\s*(?:\\\s*)?$'
+          # --------------------------------------------------
+          # 1. CONTRIB CONFIGURATION
+          # --------------------------------------------------
+
+          contrib_changes = {
+              "--enable-lua": "--disable-lua",
+              "--enable-upnp": "--disable-upnp",
+              "--enable-smb2": "--disable-smb2",
+              "--enable-nfs": "--disable-nfs",
+              "--enable-vpx": "--disable-vpx",
+          }
+
+          for old, new in contrib_changes.items():
+              if old in source:
+                  source = source.replace(old, new)
+
+          if "--disable-x264" not in source:
+              source = source.replace(
+                  '    --disable-x265 \\',
+                  '    --disable-x264 \\\n'
+                  '    --disable-x265 \\',
+                  1
               )
 
-              starts = [
-                  i for i, line in enumerate(lines)
-                  if pattern.match(line.rstrip("\r\n"))
-              ]
+          # --------------------------------------------------
+          # 2. VLC CONFIGURATION
+          # --------------------------------------------------
 
-              if len(starts) != 1:
-                  raise SystemExit(
-                      f"{variable}: expected one declaration, "
-                      f"found {len(starts)}"
-                  )
-
-              start = starts[0]
-              end = None
-
-              for i in range(start + 1, len(lines)):
-                  if lines[i].strip() == '"':
-                      end = i
-                      break
-
-              if end is None:
-                  raise SystemExit(
-                      f"{variable}: closing quote not found"
-                  )
-
-              cleaned = []
-
-              for line in lines[start + 1:end]:
-                  value = line.strip().rstrip("\\").strip()
-
-                  if value not in removals:
-                      cleaned.append(line)
-
-              existing = "\n".join(cleaned)
-
-              for option in additions:
-                  if option not in existing:
-                      cleaned.append(f"    {option} \\\n")
-
-              lines[start + 1:end] = cleaned
-              return "".join(lines)
-
-          # Contrib libraries
-          source = edit_block(
-              source,
-              "VLC_CONTRIB_ARGS",
-              [
-                  "--disable-lua",
-                  "--disable-x264",
-                  "--disable-x265",
-                  "--disable-bluray",
-                  "--disable-dvdread",
-                  "--disable-dvdnav",
-                  "--disable-cddb",
-              ],
-              [
-                  "--enable-lua",
-                  "--enable-x264",
-                  "--enable-x265",
-              ]
-          )
-
-          # VLC configure options
-          source = edit_block(
-              source,
-              "VLC_CONFIGURE_ARGS",
-              [
-                  "--disable-dvdread",
-                  "--disable-dvdnav",
-                  "--disable-bluray",
-                  "--disable-vcd",
-                  "--disable-lua",
-              ],
-              [
-                  "--enable-live555",
-                  "--enable-bluray",
-                  "--enable-dvdread",
-                  "--enable-dvdnav",
-                  "--enable-lua",
-              ]
-          )
-
-          # Remove Live555 and optical disc enable flags
           source = source.replace("--enable-live555", "")
+          source = source.replace("--enable-bluray", "")
           source = source.replace("--enable-dvdread", "")
           source = source.replace("--enable-dvdnav", "")
-          source = source.replace("--enable-bluray", "")
+          source = source.replace("--enable-lua", "")
 
-          # VLC static module blacklist
-          source = edit_block(
-              source,
-              "VLC_MODULE_BLACKLIST",
-              [
-                  "access_(bd|cdda|dvd|vcd|udp|srt|realrtsp|smb|smb2|nfs)",
-                  "access_output_(udp|srt)",
-                  "bluray",
-                  "dvdread",
-                  "dvdnav",
-                  "cdda",
-                  "vcd",
+          configure_marker = 'VLC_CONFIGURE_ARGS="'
 
-                  # Network protocol removals
-                  "live555",
-                  "rtp",
-                  "rtpvideo",
-                  "dsm",
-                  "smb",
-                  "smb2",
-                  "nfs",
-                  "upnp",
+          if source.count(configure_marker) != 1:
+              raise SystemExit(
+                  "VLC_CONFIGURE_ARGS declaration is not unique"
+              )
 
-                  # 360 video and 3D audio
-                  "ball",
-                  "spatialaudio",
-                  "spatializer",
-                  "headphone_channel_mixer",
+          start = source.index(configure_marker)
+          end = source.index('\n"', start)
 
-                  # Previously approved removals
-                  "x264(10b)?",
-                  "x265",
-                  "stream_out_chromecast",
-                  "lua",
-                  "vpx",
-                  "mad",
-                  "amr",
-                  "demux_(mxf|ps|flv)",
-              ],
-              []
+          configure_block = source[start:end]
+
+          required_configure_flags = [
+              "--disable-live555",
+              "--disable-bluray",
+              "--disable-dvdread",
+              "--disable-dvdnav",
+              "--disable-vcd",
+              "--disable-lua",
+          ]
+
+          for flag in required_configure_flags:
+              if flag not in configure_block:
+                  configure_block += f" \\\n    {flag}"
+
+          source = source[:start] + configure_block + source[end:]
+
+          # Remove later license-specific re-enabling.
+          source = source.replace(
+              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --enable-live555"',
+              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --disable-live555"'
           )
+
+          source = source.replace(
+              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --enable-live555 --enable-dvdread"',
+              'VLC_CONFIGURE_ARGS="$VLC_CONFIGURE_ARGS --disable-live555 --disable-dvdread"'
+          )
+
+          # --------------------------------------------------
+          # 3. FINAL STATIC MODULE BLACKLIST
+          # --------------------------------------------------
+
+          marker = 'VLC_MODULE_BLACKLIST="'
+
+          if source.count(marker) != 1:
+              raise SystemExit(
+                  "VLC_MODULE_BLACKLIST declaration is not unique"
+              )
+
+          start = source.index(marker)
+          end = source.index('\n"', start)
+
+          block = source[start:end]
+
+          modules_to_exclude = [
+              # Optical disc
+              "access_bd",
+              "access_cdda",
+              "access_dvd",
+              "access_vcd",
+              "bluray",
+              "dvdread",
+              "dvdnav",
+              "cdda",
+              "vcd",
+              "svcdsub",
+
+              # Live555 and streaming protocols
+              "live555",
+              "udp",
+              "rtp",
+              "rtpvideo",
+              "access_output_udp",
+              "stream_out_rtp",
+              "vod_rtsp",
+
+              # Network browsing
+              "dsm",
+              "smb",
+              "smb2",
+              "nfs",
+              "upnp",
+
+              # 360-degree video
+              "ball",
+
+              # 3D spatial audio
+              "spatialaudio",
+              "spatializer",
+              "headphone_channel_mixer",
+
+              # Chromecast Stream Output only
+              "stream_out_chromecast",
+
+              # Video decoders
+              "vpx",
+              "vc1",
+              "packetizer_vc1",
+
+              # Audio decoders
+              "mpg123",
+              "real",
+
+              # Lua
+              "lua",
+
+              # MPEG-1/2 modules
+              "mpgv",
+              "ps",
+          ]
+
+          existing = set(
+              line.strip().rstrip("\\").strip()
+              for line in block.splitlines()[1:]
+          )
+
+          additions = [
+              name for name in modules_to_exclude
+              if name not in existing
+          ]
+
+          if additions:
+              block += "\n" + "\n".join(
+                  "    " + name + " \\\\"
+                  for name in additions
+              )
+
+          source = source[:start] + block + source[end:]
 
           script.write_text(source)
 
-          # FFmpeg decoder, encoder, demuxer and protocol pruning
-          old_rules = rules.read_text()
-          marker = "MYPLAYER_FINAL_DECODER_ENCODER_PRUNING"
+          # --------------------------------------------------
+          # 4. FFMPEG DECODER / ENCODER / DEMUXER PRUNING
+          # --------------------------------------------------
 
-          if marker in old_rules:
+          old_rules = rules.read_text()
+
+          ffmpeg_marker = "MYPLAYER_FINAL_DECODER_ENCODER_PRUNING"
+
+          if ffmpeg_marker in old_rules:
               raise SystemExit(
                   "FFmpeg pruning block already exists"
               )
@@ -326,7 +365,7 @@ jobs:
           ]
 
           block = (
-              "\n# " + marker + "\n"
+              "\n# " + ffmpeg_marker + "\n"
               "FFMPEGCONF += \\\n"
           )
 
@@ -349,23 +388,43 @@ jobs:
 
           rules.write_text(old_rules.rstrip() + "\n" + block)
 
+          # --------------------------------------------------
+          # 5. CONFIGURATION CHECKS
+          # --------------------------------------------------
+
           updated = script.read_text()
 
           if "--enable-live555" in updated:
-              raise SystemExit("ERROR: Live555 is still enabled")
+              raise SystemExit(
+                  "ERROR: Live555 was re-enabled"
+              )
+
+          if "--enable-bluray" in updated:
+              raise SystemExit(
+                  "ERROR: Blu-ray was re-enabled"
+              )
+
+          if "--enable-lua" in updated:
+              raise SystemExit(
+                  "ERROR: Lua was re-enabled"
+              )
+
+          for name in modules_to_exclude:
+              if name not in updated:
+                  raise SystemExit(
+                      f"ERROR: Missing module blacklist entry: {name}"
+                  )
 
           print("Contrib pruning configuration: PASS")
           print("VLC configure pruning: PASS")
-          print("VLC module blacklist: PASS")
+          print("Static module blacklist: PASS")
           print("FFmpeg decoder pruning: PASS")
           print("FFmpeg encoder pruning: PASS")
           print("FFmpeg demuxer pruning: PASS")
-          print("Live555 removal configuration: PASS")
-          print("RTSP/RTMP/SRT/UDP/RTP removal configuration: PASS")
-          print("360 video / 3D audio module pruning configuration: PASS")
+          print("FFmpeg protocol pruning: PASS")
           PY
 
-          echo "Pruning configuration applied."
+          echo "MY Player pruning configuration applied."
 
       - name: Build ARMv7 LibVLC and AAR
         shell: bash
@@ -379,7 +438,53 @@ jobs:
           sh -x ./buildsystem/compile.sh -l -a arm \
             2>&1 | tee armv7-final-build.log
 
-      - name: Remove Lua assets from final AAR
+      - name: Verify final static module selection
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          MODULES="libvlcjni/vlc/build-android-arm-linux-androideabi/ndk/libvlcjni-modules.c"
+
+          test -s "$MODULES"
+
+          forbidden=(
+            live555
+            udp
+            rtp
+            rtpvideo
+            access_output_udp
+            stream_out_rtp
+            vod_rtsp
+            dsm
+            smb2
+            nfs
+            upnp
+            ball
+            spatialaudio
+            spatializer
+            headphone_channel_mixer
+            stream_out_chromecast
+            vpx
+            vc1
+            packetizer_vc1
+            mpg123
+            real
+            lua
+            mpgv
+            ps
+          )
+
+          for name in "${forbidden[@]}"; do
+            if grep -q "vlc_entry__${name}" "$MODULES"; then
+              echo "ERROR: Module still registered: $name"
+              exit 1
+            fi
+          done
+
+          echo "Forbidden static modules: NOT REGISTERED"
+          echo "Static module selection: PASS"
+
+      - name: Remove Lua and HRTF assets from final AAR
         shell: bash
         run: |
           set -euo pipefail
@@ -413,13 +518,18 @@ jobs:
                       if name.startswith("assets/lua/"):
                           continue
 
+                      if name.startswith("assets/hrtfs/"):
+                          continue
+
                       target.writestr(
                           item,
                           source.read(item.filename)
                       )
 
           os.replace(temp, aar)
-          print("AAR Lua asset cleanup complete.")
+
+          print("Lua assets removed.")
+          print("HRTF assets removed.")
           PY
 
       - name: Check final ARMv7 AAR
@@ -447,7 +557,12 @@ jobs:
           test -s aar-check/jni/armeabi-v7a/libc++_shared.so
 
           if find aar-check/assets/lua -type f 2>/dev/null | grep -q .; then
-            echo "ERROR: Lua assets still exist in AAR."
+            echo "ERROR: Lua assets still exist."
+            exit 1
+          fi
+
+          if find aar-check/assets/hrtfs -type f 2>/dev/null | grep -q .; then
+            echo "ERROR: HRTF assets still exist."
             exit 1
           fi
 
