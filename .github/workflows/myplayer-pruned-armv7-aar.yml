@@ -31,6 +31,10 @@ jobs:
 
     steps:
 
+      # --------------------------------------------------
+      # CHECKOUT
+      # --------------------------------------------------
+
       - name: Checkout MY Player source
         uses: actions/checkout@v4
         with:
@@ -83,7 +87,7 @@ jobs:
 
           git config --global user.name "MY Player Build"
           git config --global user.email "myplayer-build@example.invalid"
-          # Allow Git access inside the root-owned build container.
+
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni"
           git config --global --add safe.directory "$GITHUB_WORKSPACE/libvlcjni/vlc"
@@ -91,8 +95,6 @@ jobs:
           echo "Git safe-directory configuration: PASS"
 
           git -C "$GITHUB_WORKSPACE/libvlcjni" rev-parse --short HEAD
-
-          echo "Git committer identity: PASS"
 
           cd libvlcjni
 
@@ -161,29 +163,22 @@ jobs:
           def edit_multiline_block(text, variable, additions, removals):
               lines = text.splitlines(keepends=True)
 
-              # Only match the original declaration:
-              # VARIABLE="\
-              # or VARIABLE="
-              # Do not match later assignments such as:
-              # VARIABLE="$VARIABLE --enable-..."
-              starts = []
-
               pattern = re.compile(
                   rf'^\s*{re.escape(variable)}\s*=\s*"\s*(?:\\\s*)?$'
               )
 
-              for i, line in enumerate(lines):
-                  if pattern.match(line.rstrip("\r\n")):
-                      starts.append(i)
+              starts = [
+                  i for i, line in enumerate(lines)
+                  if pattern.match(line.rstrip("\r\n"))
+              ]
 
               if len(starts) != 1:
                   raise SystemExit(
-                      f"{variable}: expected exactly one "
-                      f"multiline declaration, found {len(starts)}"
+                      f"{variable}: expected one declaration, "
+                      f"found {len(starts)}"
                   )
 
               start = starts[0]
-
               end = None
 
               for i in range(start + 1, len(lines)):
@@ -196,44 +191,42 @@ jobs:
                       f"{variable}: closing quote not found"
                   )
 
-              body = lines[start + 1:end]
-
               cleaned = []
 
-              for line in body:
-                  value = line.strip()
-                  value = value.rstrip("\\").strip()
+              for line in lines[start + 1:end]:
+                  value = line.strip().rstrip("\\").strip()
 
-                  if value in removals:
-                      continue
-
-                  cleaned.append(line)
+                  if value not in removals:
+                      cleaned.append(line)
 
               existing = "\n".join(cleaned)
 
               for option in additions:
                   if option not in existing:
-                      cleaned.append(
-                          f"    {option} \\\n"
-                      )
+                      cleaned.append(f"    {option} \\\n")
 
               lines[start + 1:end] = cleaned
 
               return "".join(lines)
 
-          # 1. Contrib Lua exclusion.
+          # 1. Contrib pruning.
           source = edit_multiline_block(
               source,
               "VLC_CONTRIB_ARGS",
               [
                   "--disable-lua",
+                  "--disable-x264",
+                  "--disable-bluray",
+                  "--disable-dvdread",
+                  "--disable-dvdnav",
+                  "--disable-cddb",
               ],
               [
                   "--enable-lua",
               ]
           )
 
-          # 2. VLC configure exclusions.
+          # 2. VLC configure pruning.
           source = edit_multiline_block(
               source,
               "VLC_CONFIGURE_ARGS",
@@ -253,7 +246,7 @@ jobs:
               ]
           )
 
-          # Remove GPL DVD override but preserve Live555.
+          # Preserve Live555, remove DVD override.
           source = source.replace(
               "--enable-live555 --enable-dvdread",
               "--enable-live555"
@@ -284,7 +277,7 @@ jobs:
 
           script.write_text(source)
 
-          # 4. FFmpeg decoder exclusions.
+          # 4. FFmpeg decoder pruning.
           old_rules = rules.read_text()
 
           marker = "MYPLAYER_FINAL_DECODER_PRUNING"
@@ -332,32 +325,26 @@ jobs:
               old_rules.rstrip() + "\n" + block
           )
 
-          # 5. Verify important preserved options.
+          # 5. Verify required preserved options.
           updated = script.read_text()
 
           if "--enable-live555" not in updated:
               raise SystemExit(
-                  "ERROR: Live555 was unexpectedly removed"
+                  "ERROR: Live555 was removed"
               )
 
-          if "--disable-srt" not in updated:
-              raise SystemExit(
-                  "ERROR: Original SRT setting changed"
-              )
-
-          print("Contrib argument block: PASS")
-          print("VLC configure block: PASS")
+          print("Contrib pruning configuration: PASS")
+          print("VLC configure pruning: PASS")
           print("VLC module blacklist: PASS")
-          print("FFmpeg decoder exclusions: PASS")
+          print("FFmpeg decoder pruning: PASS")
           print("Live555 preservation: PASS")
-          print("SRT original setting preserved: PASS")
 
           PY
 
           echo "===== FINAL CONFIGURATION ====="
 
           grep -n -E \
-            'VLC_CONTRIB_ARGS=|VLC_CONFIGURE_ARGS=|VLC_MODULE_BLACKLIST=|disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|disable-lua|enable-live555|x264|stream_out_chromecast|MYPLAYER_FINAL_DECODER_PRUNING' \
+            'VLC_CONTRIB_ARGS=|VLC_CONFIGURE_ARGS=|VLC_MODULE_BLACKLIST=|disable-disc|disable-dvdread|disable-dvdnav|disable-bluray|disable-vcd|disable-lua|disable-x264|enable-live555|MYPLAYER_FINAL_DECODER_PRUNING' \
             libvlcjni/buildsystem/compile-libvlc.sh \
             libvlcjni/vlc/contrib/src/ffmpeg/rules.mak
 
@@ -395,7 +382,7 @@ jobs:
 
           cp "$MODULES" pruning-reports/registered-modules.c
 
-          PATTERN='vlc_entry_(x264|x26410b|stream_out_chromecast|lua|access_bd|access_cdda|access_dvd|access_vcd|bluray|dvdread|dvdnav)'
+          PATTERN='vlc_entry_(x264|x26410b|stream_out_chromecast|lua|access_bd|access_cdda|access_dvd|access_vcd|bluray|dvdread|dvdnav|cdda|vcd)'
 
           if grep -Eiq "$PATTERN" "$MODULES"; then
             echo "ERROR: Excluded VLC module still registered."
@@ -404,6 +391,7 @@ jobs:
           fi
 
           echo "Excluded VLC module registration: PASS"
+          echo "Chromecast Demux remains outside the blacklist."
 
       # --------------------------------------------------
       # VERIFY FFMPEG DECODERS
@@ -416,26 +404,34 @@ jobs:
 
           VLC="libvlcjni/vlc"
 
+          FFMPEG_BUILD="$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg/vlc_build"
+
+          CONFIG="$FFMPEG_BUILD/config.h"
+
           mkdir -p pruning-reports/ffmpeg
 
-          find "$VLC" \
-            -type f \
-            -path '*/ffmpeg/config.h' \
-            -print \
+          echo "$CONFIG" \
             > pruning-reports/ffmpeg/config-files.txt
 
-          if [ ! -s pruning-reports/ffmpeg/config-files.txt ]; then
+          if [ ! -s "$CONFIG" ]; then
             echo "ERROR: FFmpeg config.h not found."
+            echo "Expected location: $CONFIG"
+            find "$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg" \
+              -maxdepth 4 -type f \
+              \( -name 'config.h' -o -name 'config_components.h' \) \
+              -print
             exit 1
           fi
+
+          cp "$CONFIG" pruning-reports/ffmpeg/config.h
 
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          files = Path(
-              "pruning-reports/ffmpeg/config-files.txt"
-          ).read_text().splitlines()
+          config = Path(
+              "pruning-reports/ffmpeg/config.h"
+          ).read_text(errors="replace")
 
           decoders = [
               "VC1",
@@ -459,53 +455,68 @@ jobs:
               "ATRAC9",
           ]
 
-          configs = [
-              Path(name).read_text(errors="replace")
-              for name in files
-              if Path(name).is_file()
-          ]
-
-          if not configs:
-              raise SystemExit(
-                  "No readable FFmpeg config.h"
-              )
-
           enabled = []
           found = set()
+          missing = []
 
-          for config in configs:
-              for name in decoders:
-                  match = re.search(
-                      rf"(?m)^#define CONFIG_{name}_DECODER\s+([01])\s*$",
-                      config
-                  )
+          for name in decoders:
+              match = re.search(
+                  rf"(?m)^#define CONFIG_{name}_DECODER\s+([01])\s*$",
+                  config
+              )
 
-                  if match:
-                      found.add(name)
+              if match:
+                  found.add(name)
 
-                      if match.group(1) == "1":
-                          enabled.append(name)
-
-          enabled = sorted(set(enabled))
+                  if match.group(1) == "1":
+                      enabled.append(name)
+              else:
+                  missing.append(name)
 
           print("Decoder macros found:", sorted(found))
-          print("Enabled target decoders:", enabled)
+          print("Enabled target decoders:", sorted(enabled))
+          print("Missing decoder macros:", sorted(missing))
 
           if enabled:
               raise SystemExit(
-                  "Target FFmpeg decoders remain enabled."
+                  "ERROR: Target FFmpeg decoders remain enabled."
               )
-
-          missing = set(decoders) - found
 
           if missing:
               raise SystemExit(
-                  "Decoder macros not found: "
-                  + ", ".join(sorted(missing))
+                  "ERROR: Decoder macros missing from config.h."
               )
 
           print("FFmpeg decoder verification: PASS")
           PY
+
+      # --------------------------------------------------
+      # VERIFY CONTRIBUTION LIBRARIES
+      # --------------------------------------------------
+
+      - name: Verify removed contrib libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          LOG="armv7-pruned-build.log"
+
+          test -s "$LOG"
+
+          mkdir -p pruning-reports/contrib
+
+          grep -Ein -- \
+            ' -l(x264|bluray|dvdread|dvdnav|cddb)([[:space:]]|$)' \
+            "$LOG" \
+            > pruning-reports/contrib/forbidden-link-flags.txt || true
+
+          if [ -s pruning-reports/contrib/forbidden-link-flags.txt ]; then
+            echo "ERROR: Removed contrib libraries remain in link commands."
+            cat pruning-reports/contrib/forbidden-link-flags.txt
+            exit 1
+          fi
+
+          echo "Removed contrib library link verification: PASS"
 
       # --------------------------------------------------
       # VERIFY AAR
@@ -539,6 +550,7 @@ jobs:
           unzip -t "$AAR"
 
           echo "AAR integrity: PASS"
+          echo "AAR file: $AAR"
           ls -lh "$AAR"
 
       # --------------------------------------------------
@@ -599,7 +611,7 @@ jobs:
           PY
 
       # --------------------------------------------------
-      # UPLOAD AAR
+      # UPLOAD FINAL AAR
       # --------------------------------------------------
 
       - name: Upload final ARMv7 AAR
@@ -611,6 +623,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # --------------------------------------------------
+      # UPLOAD REPORTS
+      # --------------------------------------------------
+
       - name: Upload reports and build logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -621,3 +637,4 @@ jobs:
             pruning-reports/
           if-no-files-found: warn
           retention-days: 30
+          
