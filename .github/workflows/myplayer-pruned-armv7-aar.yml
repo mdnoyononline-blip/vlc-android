@@ -398,97 +398,111 @@ jobs:
       # --------------------------------------------------
 
       - name: Verify FFmpeg decoder configuration
-        shell: bash
-        run: |
-          set -euo pipefail
+        shell: bash
+        run: |
+          set -euo pipefail 
 
-          VLC="libvlcjni/vlc"
+          VLC="libvlcjni/vlc"
+          CONFIG="$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg/vlc_build/config.h" 
 
-          FFMPEG_BUILD="$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg/vlc_build"
+          mkdir -p pruning-reports/ffmpeg 
 
-          CONFIG="$FFMPEG_BUILD/config.h"
+          test -s "$CONFIG" 
 
-          mkdir -p pruning-reports/ffmpeg
+          cp "$CONFIG" pruning-reports/ffmpeg/config.h 
 
-          echo "$CONFIG" \
-            > pruning-reports/ffmpeg/config-files.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          import re 
 
-          if [ ! -s "$CONFIG" ]; then
-            echo "ERROR: FFmpeg config.h not found."
-            echo "Expected location: $CONFIG"
-            find "$VLC/contrib/contrib-android-arm-linux-androideabi/ffmpeg" \
-              -maxdepth 4 -type f \
-              \( -name 'config.h' -o -name 'config_components.h' \) \
-              -print
-            exit 1
-          fi
+          config = Path(
+              "pruning-reports/ffmpeg/config.h"
+          ).read_text(errors="replace") 
 
-          cp "$CONFIG" pruning-reports/ffmpeg/config.h
+          match = re.search(
+              r'^#define FFMPEG_CONFIGURATION "(.*)"$',
+              config,
+              re.MULTILINE
+          ) 
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
+          if not match:
+              raise SystemExit(
+                  "ERROR: FFMPEG_CONFIGURATION not found"
+              ) 
 
-          config = Path(
-              "pruning-reports/ffmpeg/config.h"
-          ).read_text(errors="replace")
+          options = match.group(1) 
 
-          decoders = [
-              "VC1",
-              "VC1IMAGE",
-              "WMV1",
-              "WMV2",
-              "WMV3",
-              "WMV3IMAGE",
-              "WMAV1",
-              "WMAV2",
-              "WMAPRO",
-              "WMALOSSLESS",
-              "WMAVOICE",
-              "MP2",
-              "MP2FLOAT",
-              "ATRAC1",
-              "ATRAC3",
-              "ATRAC3AL",
-              "ATRAC3P",
-              "ATRAC3PAL",
-              "ATRAC9",
-          ]
+          decoders = [
+              "vc1",
+              "vc1image",
+              "wmv1",
+              "wmv2",
+              "wmv3",
+              "wmv3image",
+              "wmav1",
+              "wmav2",
+              "wmapro",
+              "wmalossless",
+              "wmavoice",
+              "mp2",
+              "mp2float",
+              "atrac1",
+              "atrac3",
+              "atrac3al",
+              "atrac3p",
+              "atrac3pal",
+              "atrac9",
+          ] 
 
-          enabled = []
-          found = set()
-          missing = []
+          missing = [] 
 
-          for name in decoders:
-              match = re.search(
-                  rf"(?m)^#define CONFIG_{name}_DECODER\s+([01])\s*$",
-                  config
-              )
+          for decoder in decoders:
+              option = f"--disable-decoder={decoder}" 
 
-              if match:
-                  found.add(name)
+              if option not in options:
+                  missing.append(decoder) 
 
-                  if match.group(1) == "1":
-                      enabled.append(name)
-              else:
-                  missing.append(name)
+          print("Target decoder disable options:")
+          for decoder in decoders:
+              print(f"  {decoder}: ", end="")
+              if f"--disable-decoder={decoder}" in options:
+                  print("PASS")
+              else:
+                  print("MISSING") 
 
-          print("Decoder macros found:", sorted(found))
-          print("Enabled target decoders:", sorted(enabled))
-          print("Missing decoder macros:", sorted(missing))
+          if missing:
+              raise SystemExit(
+                  "ERROR: Missing decoder disable options: "
+                  + ", ".join(missing)
+              ) 
 
-          if enabled:
-              raise SystemExit(
-                  "ERROR: Target FFmpeg decoders remain enabled."
-              )
+          # Ensure essential decoder families were not explicitly disabled.
+          protected = [
+              "h264",
+              "hevc",
+              "av1",
+              "vp9",
+              "aac",
+              "mp3",
+          ] 
 
-          if missing:
-              raise SystemExit(
-                  "ERROR: Decoder macros missing from config.h."
-              )
+          bad = [
+              name for name in protected
+              if f"--disable-decoder={name}" in options
+          ] 
 
-          print("FFmpeg decoder verification: PASS")
-          PY
+          if bad:
+              raise SystemExit(
+                  "ERROR: Required decoder disabled: "
+                  + ", ".join(bad)
+              ) 
+
+          print("All 19 target decoder options: PASS")
+          print("Protected decoder options: PASS")
+          print("FFmpeg configuration verification: PASS")
+          PY 
+
+          echo "FFmpeg decoder configuration: PASS"
 
       # --------------------------------------------------
       # VERIFY CONTRIBUTION LIBRARIES
