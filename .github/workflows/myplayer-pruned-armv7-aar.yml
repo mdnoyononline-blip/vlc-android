@@ -82,6 +82,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          # FIX: Configure Git identity before applying VLC patches.
+          git config --global user.name "MY Player Build"
+          git config --global user.email "myplayer-build@example.invalid"
+
+          echo "Git committer identity: PASS"
+
           cd libvlcjni
 
           chmod +x buildsystem/get-vlc.sh
@@ -582,3 +588,4 @@ jobs:
             pruning-reports/
           if-no-files-found: warn
           retention-days: 30
+          
