@@ -1,6 +1,9 @@
 name: MY Player - ARMv7 Final Pruned AAR
 
 on:
+  push:
+    branches:
+      - myplayer-source-pruning
   workflow_dispatch:
 
 permissions:
@@ -579,4 +582,3 @@ jobs:
             pruning-reports/
           if-no-files-found: warn
           retention-days: 30
-          
