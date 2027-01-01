@@ -14,36 +14,30 @@ jobs:
     name: Clone and Archive Official Source
     runs-on: ubuntu-latest
 
-    env:
-      WORK_DIR: ${{ runner.temp }}/libvlcjni-source-${{ github.run_id }}-${{ github.run_attempt }}
-
     steps:
       - name: Verify Environment
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "=== Runner Information ==="
-          uname -a
-
           echo "=== Checking Required Tools ==="
 
-          for tool in git tar gzip find du curl; do
+          for tool in git tar gzip find du; do
             command -v "$tool"
             echo "OK: $tool"
           done
 
           echo "=== Workspace ==="
-          mkdir -p "$WORK_DIR"
-          test -w "$WORK_DIR"
-          echo "$WORK_DIR"
+          echo "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE/source-work"
+          test -w "$GITHUB_WORKSPACE/source-work"
 
       - name: Clone Official LibVLCJNI
         shell: bash
         run: |
           set -euo pipefail
 
-          cd "$WORK_DIR"
+          cd "$GITHUB_WORKSPACE/source-work"
 
           git clone \
             https://code.videolan.org/videolan/libvlcjni.git \
@@ -56,9 +50,7 @@ jobs:
           echo "=== Verified LibVLCJNI Commit ==="
           git rev-parse HEAD
 
-          echo "=== Submodules ==="
-          git submodule status
-
+          echo "=== Initialize Submodules ==="
           git submodule update --init --recursive
 
       - name: Collect VLC Engine Source
@@ -66,21 +58,19 @@ jobs:
         run: |
           set -euo pipefail
 
-          cd "$WORK_DIR/libvlcjni"
+          cd "$GITHUB_WORKSPACE/source-work/libvlcjni"
 
           if [ ! -f buildsystem/get-vlc.sh ]; then
             echo "ERROR: buildsystem/get-vlc.sh not found."
             exit 1
           fi
 
-          chmod +x buildsystem/get-vlc.sh
-
           echo "=== Running Official VLC Source Collector ==="
-          ./buildsystem/get-vlc.sh
+
+          bash buildsystem/get-vlc.sh
 
           if [ ! -d vlc ]; then
             echo "ERROR: VLC source directory was not created."
-            echo "Inspect get-vlc.sh output above."
             exit 1
           fi
 
@@ -91,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          cd "$WORK_DIR"
+          cd "$GITHUB_WORKSPACE/source-work"
 
           mkdir -p source-report
 
@@ -148,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          cd "$WORK_DIR"
+          cd "$GITHUB_WORKSPACE/source-work"
 
           mkdir -p artifact-output
 
@@ -158,27 +148,28 @@ jobs:
           echo "=== Removing Git Metadata ==="
 
           find artifact-output \
-            -type d -name .git \
-            -prune -exec rm -rf {} +
+            -name .git \
+            -prune \
+            -exec rm -rf {} +
 
-          tar -czf "$WORK_DIR/libvlcjni-complete-source.tar.gz" \
+          tar -czf libvlcjni-complete-source.tar.gz \
             -C artifact-output .
 
           echo "=== Archive Verification ==="
 
-          ls -lh "$WORK_DIR/libvlcjni-complete-source.tar.gz"
+          ls -lh libvlcjni-complete-source.tar.gz
 
-          tar -tzf "$WORK_DIR/libvlcjni-complete-source.tar.gz" \
-            >/dev/null
+          tar -tzf libvlcjni-complete-source.tar.gz \
+            > archive-file-list.txt
 
           echo "Archive verification successful."
+          echo "Archived entries: $(wc -l < archive-file-list.txt)"
 
-      - name: Upload Source Artifact
+      - name: Upload Complete Source
         uses: actions/upload-artifact@v4
         with:
           name: Official-LibVLCJNI-Complete-Source
-          path: ${{ runner.temp }}/libvlcjni-source-${{ github.run_id }}-${{ github.run_attempt }}/libvlcjni-complete-source.tar.gz
+          path: ${{ github.workspace }}/source-work/libvlcjni-complete-source.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-          
