@@ -1,0 +1,144 @@
+name: Collect LibVLCJNI Source
+
+on:
+  push:
+    branches:
+      - myplayer-source-pruning
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collect-source:
+    name: Clone and Archive Official Source
+    runs-on: ubuntu-latest
+
+    container:
+      image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
+
+    steps:
+      - name: Prepare Environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y git ca-certificates zip
+
+      - name: Clone Official LibVLCJNI
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git clone \
+            https://code.videolan.org/videolan/libvlcjni.git \
+            libvlcjni
+
+          cd libvlcjni
+
+          git checkout 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+
+          echo "=== LibVLCJNI Commit ==="
+          git rev-parse HEAD
+
+          echo "=== Repository Branch ==="
+          git branch --show-current
+
+      - name: Collect VLC Engine Source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd libvlcjni
+
+          chmod +x buildsystem/get-vlc.sh
+          ./buildsystem/get-vlc.sh
+
+          echo "VLC source collection completed."
+
+          if [ ! -d vlc ]; then
+            echo "ERROR: VLC source directory was not created."
+            exit 1
+          fi
+
+      - name: Generate Source Inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p source-report
+
+          {
+            echo "OFFICIAL LIBVLCJNI SOURCE INVENTORY"
+            echo "==================================="
+            echo
+            echo "LibVLCJNI commit:"
+            git -C libvlcjni rev-parse HEAD
+            echo
+            echo "LibVLCJNI tracked and untracked files:"
+            find libvlcjni -path 'libvlcjni/.git' -prune -o \
+              -type f -print | sort
+          } > source-report/file-inventory.txt
+
+          {
+            echo "SOURCE DIRECTORY SIZES"
+            echo "======================"
+            du -sh libvlcjni
+            echo
+            echo "VLC Engine Source:"
+            du -sh libvlcjni/vlc
+            echo
+            echo "File counts:"
+            find libvlcjni -path 'libvlcjni/.git' -prune -o \
+              -type f -print | wc -l
+          } > source-report/source-size-report.txt
+
+          {
+            echo "SOURCE VERSION INFORMATION"
+            echo "=========================="
+            echo
+            echo "LibVLCJNI:"
+            git -C libvlcjni log -1 --format='%H%n%ad%n%s' \
+              --date=iso-strict
+            echo
+            echo "VLC Engine:"
+            if git -C libvlcjni/vlc rev-parse HEAD >/dev/null 2>&1; then
+              git -C libvlcjni/vlc log -1 \
+                --format='%H%n%ad%n%s' --date=iso-strict
+            else
+              echo "VLC Git metadata unavailable."
+            fi
+          } > source-report/source-version-report.txt
+
+      - name: Create Complete Source Archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p artifact-output
+
+          cp -a libvlcjni artifact-output/
+
+          rm -rf artifact-output/libvlcjni/.git
+
+          cp -a source-report artifact-output/
+
+          cd artifact-output
+
+          zip -qr ../libvlcjni-complete-source.zip .
+
+          cd ..
+
+          echo "=== Archive Information ==="
+          ls -lh libvlcjni-complete-source.zip
+          unzip -t libvlcjni-complete-source.zip
+
+      - name: Upload Source Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Official-LibVLCJNI-Complete-Source
+          path: libvlcjni-complete-source.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          
