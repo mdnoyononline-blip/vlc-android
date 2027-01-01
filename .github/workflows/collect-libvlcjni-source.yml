@@ -5,7 +5,7 @@ on:
     branches:
       - myplayer-source-pruning
   workflow_dispatch:
-  
+
 permissions:
   contents: read
 
@@ -18,12 +18,29 @@ jobs:
       image: registry.videolan.org/vlc-debian-android-3.0:20260701183656
 
     steps:
-      - name: Verify Build Environment
+      - name: Prepare Writable Workspace
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "=== Checking Required Tools ==="
+          WORK_DIR="/tmp/libvlcjni-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          mkdir -p "$WORK_DIR"
+
+          if [ ! -w "$WORK_DIR" ]; then
+            echo "ERROR: Temporary workspace is not writable."
+            exit 1
+          fi
+
+          echo "WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+
+          echo "Writable workspace:"
+          echo "$WORK_DIR"
+
+      - name: Verify Required Tools
+        shell: bash
+        run: |
+          set -euo pipefail
 
           for tool in git tar gzip find du; do
             if ! command -v "$tool" >/dev/null 2>&1; then
@@ -38,6 +55,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          cd "$WORK_DIR"
+
           git clone \
             https://code.videolan.org/videolan/libvlcjni.git \
             libvlcjni
@@ -46,7 +65,7 @@ jobs:
 
           git checkout 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
 
-          echo "=== LibVLCJNI Commit ==="
+          echo "=== Verified LibVLCJNI Commit ==="
           git rev-parse HEAD
 
       - name: Collect VLC Engine Source
@@ -54,12 +73,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          cd libvlcjni
+          cd "$WORK_DIR/libvlcjni"
 
           chmod +x buildsystem/get-vlc.sh
-          ./buildsystem/get-vlc.sh
 
-          echo "=== Checking VLC Source ==="
+          ./buildsystem/get-vlc.sh
 
           if [ ! -d vlc ]; then
             echo "ERROR: VLC source directory was not created."
@@ -73,6 +91,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          cd "$WORK_DIR"
+
           mkdir -p source-report
 
           {
@@ -83,8 +103,10 @@ jobs:
             git -C libvlcjni rev-parse HEAD
             echo
             echo "Repository Files:"
-            find libvlcjni -type f \
-              -not -path 'libvlcjni/.git/*' | sort
+            find libvlcjni \
+              -type f \
+              -not -path 'libvlcjni/.git/*' \
+              -print | sort
           } > source-report/file-inventory.txt
 
           {
@@ -96,8 +118,10 @@ jobs:
             du -sh libvlcjni/vlc
             echo
             echo "Total File Count:"
-            find libvlcjni -type f \
-              -not -path 'libvlcjni/.git/*' | wc -l
+            find libvlcjni \
+              -type f \
+              -not -path 'libvlcjni/.git/*' \
+              -print | wc -l
           } > source-report/source-size-report.txt
 
           {
@@ -106,12 +130,14 @@ jobs:
             echo
             echo "LibVLCJNI:"
             git -C libvlcjni log -1 \
-              --format='%H%n%ad%n%s' --date=iso-strict
+              --format='%H%n%ad%n%s' \
+              --date=iso-strict
             echo
             echo "VLC Engine:"
             if git -C libvlcjni/vlc rev-parse HEAD >/dev/null 2>&1; then
               git -C libvlcjni/vlc log -1 \
-                --format='%H%n%ad%n%s' --date=iso-strict
+                --format='%H%n%ad%n%s' \
+                --date=iso-strict
             else
               echo "VLC Git metadata unavailable."
             fi
@@ -122,9 +148,12 @@ jobs:
         run: |
           set -euo pipefail
 
+          cd "$WORK_DIR"
+
           mkdir -p artifact-output
 
           cp -a libvlcjni artifact-output/
+
           rm -rf artifact-output/libvlcjni/.git
 
           cp -a source-report artifact-output/
@@ -133,6 +162,7 @@ jobs:
             -C artifact-output .
 
           echo "=== Archive Information ==="
+
           ls -lh libvlcjni-complete-source.tar.gz
 
           tar -tzf libvlcjni-complete-source.tar.gz >/dev/null
@@ -143,7 +173,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Official-LibVLCJNI-Complete-Source
-          path: libvlcjni-complete-source.tar.gz
+          path: /tmp/libvlcjni-source-${{ github.run_id }}-${{ github.run_attempt }}/libvlcjni-complete-source.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
