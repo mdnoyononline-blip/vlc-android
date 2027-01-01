@@ -27,10 +27,20 @@ jobs:
             echo "OK: $tool"
           done
 
-          echo "=== Workspace ==="
-          echo "$GITHUB_WORKSPACE"
           mkdir -p "$GITHUB_WORKSPACE/source-work"
           test -w "$GITHUB_WORKSPACE/source-work"
+
+      - name: Configure Git Identity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config --global user.name "LibVLCJNI Source Collector"
+          git config --global user.email "libvlcjni-source-collector@users.noreply.github.com"
+
+          echo "=== Git Identity ==="
+          git config --global user.name
+          git config --global user.email
 
       - name: Clone Official LibVLCJNI
         shell: bash
@@ -74,6 +84,9 @@ jobs:
             exit 1
           fi
 
+          echo "=== VLC Engine Commit ==="
+          git -C vlc rev-parse HEAD
+
           echo "VLC source collection completed."
 
       - name: Generate Source Inventory
@@ -91,6 +104,9 @@ jobs:
             echo
             echo "LibVLCJNI Commit:"
             git -C libvlcjni rev-parse HEAD
+            echo
+            echo "VLC Engine Commit:"
+            git -C libvlcjni/vlc rev-parse HEAD
             echo
             echo "Repository Files:"
             find libvlcjni \
@@ -124,13 +140,9 @@ jobs:
               --date=iso-strict
             echo
             echo "VLC Engine:"
-            if git -C libvlcjni/vlc rev-parse HEAD >/dev/null 2>&1; then
-              git -C libvlcjni/vlc log -1 \
-                --format='%H%n%ad%n%s' \
-                --date=iso-strict
-            else
-              echo "VLC Git metadata unavailable."
-            fi
+            git -C libvlcjni/vlc log -1 \
+              --format='%H%n%ad%n%s' \
+              --date=iso-strict
           } > source-report/source-version-report.txt
 
       - name: Create Complete Source Archive
