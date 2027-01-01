@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   collect-source:
-    name: Clone and Archive Official Source
+    name: Collect and Verify Official Source
     runs-on: ubuntu-latest
 
     steps:
@@ -22,7 +22,7 @@ jobs:
 
           echo "=== Checking Required Tools ==="
 
-          for tool in git tar gzip find du; do
+          for tool in git tar gzip find du sort; do
             command -v "$tool"
             echo "OK: $tool"
           done
@@ -36,7 +36,8 @@ jobs:
           set -euo pipefail
 
           git config --global user.name "LibVLCJNI Source Collector"
-          git config --global user.email "libvlcjni-source-collector@users.noreply.github.com"
+          git config --global user.email \
+            "libvlcjni-source-collector@users.noreply.github.com"
 
           echo "=== Git Identity ==="
           git config --global user.name
@@ -55,7 +56,14 @@ jobs:
 
           cd libvlcjni
 
-          git checkout 0c32e70aff29b01a67f5c734f9f7fd72070bbe7b
+          LIBVLCJNI_COMMIT="0c32e70aff29b01a67f5c734f9f7fd72070bbe7b"
+
+          git checkout "$LIBVLCJNI_COMMIT"
+
+          if [ "$(git rev-parse HEAD)" != "$LIBVLCJNI_COMMIT" ]; then
+            echo "ERROR: LibVLCJNI commit verification failed."
+            exit 1
+          fi
 
           echo "=== Verified LibVLCJNI Commit ==="
           git rev-parse HEAD
@@ -79,15 +87,94 @@ jobs:
 
           bash buildsystem/get-vlc.sh
 
-          if [ ! -d vlc ]; then
-            echo "ERROR: VLC source directory was not created."
+          if [ ! -d vlc ] || [ ! -d vlc/.git ]; then
+            echo "ERROR: VLC Git source directory not found."
             exit 1
           fi
 
-          echo "=== VLC Engine Commit ==="
+          echo "=== VLC Engine Current HEAD ==="
           git -C vlc rev-parse HEAD
 
-          echo "VLC source collection completed."
+      - name: Verify VLC Base Commit and Ancestry
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VLC_DIR="$GITHUB_WORKSPACE/source-work/libvlcjni/vlc"
+          REPORT_DIR="$GITHUB_WORKSPACE/source-work/source-report"
+
+          mkdir -p "$REPORT_DIR"
+
+          BASE="84177b2273abc5c4300234e6e18b55a4d2dd5a03"
+          HEAD="$(git -C "$VLC_DIR" rev-parse HEAD)"
+
+          REPORT="$REPORT_DIR/vlc-ancestry-verification.txt"
+
+          {
+            echo "VLC ENGINE BASE COMMIT VERIFICATION"
+            echo "==================================="
+            echo
+            echo "Expected Base Commit:"
+            echo "$BASE"
+            echo
+            echo "Current VLC HEAD:"
+            echo "$HEAD"
+            echo
+            echo "Current HEAD Parent:"
+            if git -C "$VLC_DIR" rev-parse HEAD^ 2>/dev/null; then
+              true
+            else
+              echo "No parent commit."
+            fi
+            echo
+            echo "Base Commit Object Check:"
+          } > "$REPORT"
+
+          if ! git -C "$VLC_DIR" cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "ERROR: Expected base commit is missing from VLC Git history."
+
+            {
+              echo "FAIL: Base commit object not found."
+              echo "Ancestry verification could not run."
+            } >> "$REPORT"
+
+            cat "$REPORT"
+            exit 1
+          fi
+
+          echo "PASS: Base commit object exists." >> "$REPORT"
+
+          echo >> "$REPORT"
+          echo "Base Commit Ancestry Check:" >> "$REPORT"
+
+          if git -C "$VLC_DIR" merge-base --is-ancestor "$BASE" HEAD; then
+            echo "PASS: Expected base commit is an ancestor of current HEAD." \
+              >> "$REPORT"
+          else
+            echo "FAIL: Expected base commit is NOT an ancestor of current HEAD." \
+              >> "$REPORT"
+
+            cat "$REPORT"
+            exit 1
+          fi
+
+          {
+            echo
+            echo "Commits After Expected Base:"
+            git -C "$VLC_DIR" log \
+              --reverse \
+              --format='%H %s' \
+              "$BASE"..HEAD
+
+            echo
+            echo "Changed Files After Expected Base:"
+            git -C "$VLC_DIR" diff \
+              --name-status \
+              "$BASE"..HEAD
+          } >> "$REPORT"
+
+          echo "=== VLC Ancestry Verification ==="
+          cat "$REPORT"
 
       - name: Generate Source Inventory
         shell: bash
@@ -105,8 +192,11 @@ jobs:
             echo "LibVLCJNI Commit:"
             git -C libvlcjni rev-parse HEAD
             echo
-            echo "VLC Engine Commit:"
+            echo "VLC Engine Current HEAD:"
             git -C libvlcjni/vlc rev-parse HEAD
+            echo
+            echo "VLC Engine Expected Base:"
+            echo "84177b2273abc5c4300234e6e18b55a4d2dd5a03"
             echo
             echo "Repository Files:"
             find libvlcjni \
@@ -118,6 +208,8 @@ jobs:
           {
             echo "SOURCE DIRECTORY SIZES"
             echo "======================"
+            echo
+            echo "Complete LibVLCJNI Directory:"
             du -sh libvlcjni
             echo
             echo "VLC Engine Source:"
@@ -139,11 +231,17 @@ jobs:
               --format='%H%n%ad%n%s' \
               --date=iso-strict
             echo
-            echo "VLC Engine:"
+            echo "VLC Engine Current HEAD:"
             git -C libvlcjni/vlc log -1 \
               --format='%H%n%ad%n%s' \
               --date=iso-strict
+            echo
+            echo "VLC Engine Expected Base:"
+            echo "84177b2273abc5c4300234e6e18b55a4d2dd5a03"
           } > source-report/source-version-report.txt
+
+          echo "=== Source Reports ==="
+          ls -lh source-report/
 
       - name: Create Complete Source Archive
         shell: bash
@@ -157,25 +255,51 @@ jobs:
           cp -a libvlcjni artifact-output/
           cp -a source-report artifact-output/
 
-          echo "=== Removing Git Metadata ==="
+          echo "=== Removing Git Metadata From Archive Copy ==="
 
           find artifact-output \
             -name .git \
             -prune \
             -exec rm -rf {} +
 
+          echo "=== Creating TAR.GZ Archive ==="
+
           tar -czf libvlcjni-complete-source.tar.gz \
             -C artifact-output .
 
           echo "=== Archive Verification ==="
+
+          test -s libvlcjni-complete-source.tar.gz
 
           ls -lh libvlcjni-complete-source.tar.gz
 
           tar -tzf libvlcjni-complete-source.tar.gz \
             > archive-file-list.txt
 
-          echo "Archive verification successful."
-          echo "Archived entries: $(wc -l < archive-file-list.txt)"
+          ARCHIVE_COUNT="$(wc -l < archive-file-list.txt)"
+
+          echo "Archived entries: $ARCHIVE_COUNT"
+
+          if [ "$ARCHIVE_COUNT" -lt 100 ]; then
+            echo "ERROR: Archive contains unexpectedly few entries."
+            exit 1
+          fi
+
+          if ! grep -q \
+            "source-report/vlc-ancestry-verification.txt" \
+            archive-file-list.txt; then
+            echo "ERROR: Ancestry verification report is missing."
+            exit 1
+          fi
+
+          if ! grep -q \
+            "libvlcjni/vlc/" \
+            archive-file-list.txt; then
+            echo "ERROR: VLC Engine source is missing."
+            exit 1
+          fi
+
+          echo "PASS: Archive structure verified."
 
       - name: Upload Complete Source
         uses: actions/upload-artifact@v4
@@ -185,3 +309,4 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+          
